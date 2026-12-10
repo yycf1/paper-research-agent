@@ -1,4 +1,4 @@
-"""复现产物 API 测试（M24）：工作区文件列表/内容查看 + 白名单 + 运行记录。"""
+﻿"""复现产物 API 测试（M24）：工作区文件列表/内容查看 + 白名单 + 运行记录。"""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from paper_agent.download import safe_dirname
 from paper_agent.library import Library
 from paper_agent.models import Paper
 from paper_agent.server.app import create_app
-from paper_agent.server import routes as rt
+from paper_agent.server import deps
 
 
 class _FakeStore:
@@ -22,8 +22,8 @@ class _FakeStore:
 
 def _client(monkeypatch, tmp_path) -> TestClient:
     cfg = {"data_dir": str(tmp_path / "data"), "proxy": "", "sources": {}}
-    monkeypatch.setattr(rt, "load_config", lambda: cfg)
-    monkeypatch.setattr(rt, "VectorStore", _FakeStore)
+    monkeypatch.setattr(deps, "load_config", lambda: cfg)
+    monkeypatch.setattr(deps, "VectorStore", _FakeStore)
     lib = Library(tmp_path / "data" / "library.db")
     lib.upsert_paper(Paper(source="openalex", source_id="openalex:W1", title="Graph Proto"))
     lib.close()

@@ -59,9 +59,9 @@ def agent(
     try:
         anchor_id = (anchor or "").strip() or None
         if anchor_id:
-            from paper_agent.server.routes import _resolve_sid  # 复用同一套 id 片段解析
+            from paper_agent.server.deps import resolve_sid  # 复用同一套 id 片段解析
 
-            anchor_id = _resolve_sid(anchor_id, lib)
+            anchor_id = resolve_sid(anchor_id, lib)
             console.print(f"[yellow]⚓ 任务锚定：{anchor_id}[/yellow]")
         store = VectorStore(_data_dir(cfg) / "db")
         retriever = Retriever(store) if store.count() > 0 else None
@@ -93,7 +93,7 @@ def agent(
         result = run_agent_task(
             task, executor=executor, cfg=cfg,
             max_steps=max_steps or None, token_budget=token_budget or None,
-            on_event=_on_event, trace_path=trace_path, anchor=anchor_id,
+            on_event=_on_event, trace_path=trace_path,
         )
         console.print()
         console.print(_STOP_REASON_MARK.get(result.stopped_reason, ""))

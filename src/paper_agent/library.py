@@ -98,7 +98,7 @@ class Library:
 
     # ---- 写入 ----
 
-    def upsert_paper(self, paper: Paper, *, tag: str | None = None) -> bool:
+    def upsert_paper(self, paper: Paper, *, tag: str | None = None, commit: bool = True) -> bool:
         """入库新论文（status=discovered）；已存在则补充空缺元数据但绝不改变其状态。
 
         tag 只在首次入库时写入（检索词/上传标记，M10 分组用），已有条目不覆盖。
@@ -152,7 +152,8 @@ class Library:
                 now,
             ),
         )
-        self.conn.commit()
+        if commit:
+            self.conn.commit()
         return is_new
 
     def set_status(
@@ -369,6 +370,20 @@ class Library:
         ).fetchall()
         return {r["status"]: r["n"] for r in rows}
 
+    def snapshot(self) -> dict:
+        """账本全表快照：全部行（含状态/分组/路径）+ 排序后的 id 列表 + sha256。
+
+        供 Agent 结果核验（verification.py）比较任务执行前后的库差异。
+        摘要算法固定为「按 source_id 排序后的全序列化行」——迁移加列时若想
+        保持可比性，应显式列名而不是 SELECT *（当前行为与历史实现一致）。
+        """
+        import hashlib
+
+        rows = [tuple(row) for row in self.conn.execute("select * from papers order by source_id")]
+        ids = [row[0] for row in self.conn.execute("select source_id from papers order by source_id")]
+        digest = hashlib.sha256(json.dumps(rows, ensure_ascii=False).encode()).hexdigest()
+        return {"ids": ids, "sha256": digest}
+
     # ---- 内部 ----
 
     def _pdf_path_of(self, source_id: str) -> str | None:
@@ -394,6 +409,32 @@ def _norm_title(title: str) -> str:
     from paper_agent.models import normalize_title
 
     return normalize_title(title)
+
+
+def visible_paper_ids(db_path: Path, requested: list[str] | None = None) -> list[str] | None:
+    """排除删除墓碑（pending_deletions）后的可见论文 id；没有墓碑时返回 None。
+
+    检索层（rag）在召回前排掉已删除论文时使用：requested 给出则在其内过滤，
+    为 None 时以账本全部论文为基准。只读 URI 打开，文件/表缺失或老库无该表
+    都视为无墓碑（返回 None）——读取失败绝不阻塞正常检索。
+    """
+    if not db_path.is_file():
+        return None
+    import sqlite3
+
+    try:
+        with sqlite3.connect(db_path.resolve().as_uri() + "?mode=ro", uri=True) as conn:
+            tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            if "pending_deletions" not in tables:
+                return None
+            pending = {row[0] for row in conn.execute("SELECT source_id FROM pending_deletions")}
+            if not pending:
+                return None
+            if requested is None:
+                requested = [row[0] for row in conn.execute("SELECT source_id FROM papers")]
+            return [sid for sid in requested if sid not in pending]
+    except sqlite3.Error:
+        return None
 
 
 def _to_record(row: sqlite3.Row) -> PaperRecord:

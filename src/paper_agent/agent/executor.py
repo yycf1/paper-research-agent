@@ -372,7 +372,8 @@ class ToolExecutor:
                 "evidence": [
                     {"section": h.section, "page": h.page,
                      "text": _evidence_excerpt(h.text, 32_000 // (max(1, len(ids[:6])) * k)),
-                     "chunk_id": getattr(h, "chunk_id", "")}
+                     "chunk_id": getattr(h, "chunk_id", ""), "paper_id": h.paper_id,
+                     "mode": getattr(h, "mode", ""), "source_sha256": getattr(h, "source_sha256", "")}
                     for h in hits
                 ],
             })

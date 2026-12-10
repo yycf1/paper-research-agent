@@ -48,7 +48,20 @@ for sid in ids:
     library.set_status(sid, "indexed")
 library.close()
 routes.load_config = lambda: cfg
-routes._retriever = lambda: Retriever(store, cfg=cfg)
+
+
+def forbidden_embed(texts):
+    raise AssertionError("离线契约验证不应调用 embedding：bm25 模式下不得走向量检索")
+
+
+def forbidden_rerank(*args, **kwargs):
+    raise AssertionError("离线契约验证不应调用 reranker：本次只验证融合排序")
+
+
+# 注入「一调就失败」的替身，让「零真实模型调用」成为被验证的事实，而不是一句注释
+routes._retriever = lambda: Retriever(
+    store, cfg=cfg, embed_fn=forbidden_embed, rerank_fn=forbidden_rerank
+)
 model_calls = []
 
 
@@ -63,7 +76,7 @@ def offline_answer(*args, **kwargs):
 
 routes.answer_question = offline_answer
 checks = []
-with TestClient(create_app()) as client:
+with TestClient(create_app(require_auth=False)) as client:
     home = client.get("/")
     assert home.status_code == 200
     for asset in re.findall(r'(?:src|href)="(/assets/[^"\s]+)"', home.text):

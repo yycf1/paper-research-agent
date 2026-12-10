@@ -70,6 +70,46 @@ def test_compare_tool_message_keeps_second_paper_evidence():
     assert data["papers"][1]["evidence"] == "second paper evidence"
 
 
+def test_compare_message_budget_values():
+    """预算函数：窗口小/用量高时收紧，充足时给到上限，且不低于下限。"""
+    from paper_agent.agent.loop import _compare_message_budget
+
+    # 默认窗口 128k、对话刚起步：给满 100k 上限（与旧的固定上限一致）
+    assert _compare_message_budget(None, 100) == 100_000
+    # 长任务后期：已用 100k → 剩 (128k-100k-12k)×1.6 = 25.6k 字符
+    assert _compare_message_budget(None, 100_000) == 25_600
+    # 小窗口模型（llm.context_tokens=32768）配 8k 用量 → (32768-8k-12k)×1.6 ≈ 20.4k
+    assert _compare_message_budget({"llm": {"context_tokens": 32768}}, 8_000) == 20_428
+    # 剩余为负时跌到下限而不是 0（再小不如直接普通截断）
+    assert _compare_message_budget({"llm": {"context_tokens": 32768}}, 30_000) == 8_000
+
+
+def test_compare_budget_truncates_big_result_near_context_limit():
+    """决策调用已报告高用量时，巨大的对比结果按剩余上下文收紧截断。"""
+    from paper_agent.tools import ToolResult
+
+    class Executor:
+        def specs_for(self):
+            return ToolExecutor.specs()
+
+        def execute(self, name, arguments):
+            return ToolResult(tool=name, status="ok", data={
+                "papers": [{"paper_id": f"p{i}", "evidence": "E" * 20_000} for i in range(4)],
+            })
+
+    captured: list = []
+    big_usage = ChatResponse(
+        content=None,
+        tool_calls=[ToolCall(id="c1", name="compare_papers", arguments='{"topic":"datasets"}')],
+        usage={"prompt": 100_000, "completion": 20, "model": "fake"},  # 对话已用 100k
+    )
+    run_agent_task("compare", executor=Executor(), max_steps=3,
+                   chat_fn=_scripted_chat([big_usage, _final("done")], captured))
+    message = next(m for m in captured[1][0] if m["role"] == "tool")
+    assert len(message["content"]) < 30_000  # 80k 字符的结果被截到 ~25.6k+尾注
+    assert "已截断" in message["content"]
+
+
 def _scripted_chat(script: list[ChatResponse], captured: list | None = None):
     """按脚本依次返回；脚本耗尽或 tools 为空（熔断收尾）时返回兜底最终回答。"""
 

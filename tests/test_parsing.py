@@ -77,3 +77,108 @@ def test_unsupported_suffix(tmp_path):
         raise AssertionError("应当抛 ValueError")
     except ValueError:
         pass
+
+# ---------- 扫描页 OCR 路由（离线桩，不打真实服务） ----------
+
+def _add_scan_page(doc):
+    """加一页只有整页位图、没有文字层的页面（等价扫描页）。"""
+    page = doc.new_page()
+    pix = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 60, 60), 0)
+    pix.clear_with(200)
+    page.insert_image(page.rect, pixmap=pix)
+    return page
+
+
+def _scanned_pdf(path):
+    """第 1 页有正常文本层，第 2 页是整页位图（扫描页）。"""
+    doc = pymupdf.open()
+    page = doc.new_page()
+    page.insert_text((72, 72), "Abstract")
+    page.insert_text((72, 96), "This paragraph carries a full text layer so the "
+                               "layout parser handles it without OCR.")
+    _add_scan_page(doc)
+    doc.save(path)
+    doc.close()
+
+
+def test_page_needs_ocr_requires_image_coverage():
+    from paper_agent.parsing.pdf import page_needs_ocr
+
+    doc = pymupdf.open()
+    doc.new_page().insert_text((72, 72), "A Short Title")   # 封面类短文本页：文本少但没图
+    _add_scan_page(doc)                                     # 整页位图：真扫描页
+    short_text, scan = doc[0], doc[1]                       # 新增页会让旧句柄失效，按索引重取
+
+    assert not page_needs_ocr(short_text, 100), "短文本页不能被误判成扫描页"
+    assert page_needs_ocr(scan, 100)
+    doc.close()
+
+
+def test_scanned_page_routes_to_ocr(monkeypatch, tmp_path):
+    import paper_agent.parsing.pdf as pdf_mod
+
+    pdf = tmp_path / "scan.pdf"
+    _scanned_pdf(pdf)
+    monkeypatch.setattr(pdf_mod, "_OCR_SETTINGS",
+                        {"enabled": True, "min_chars": 100, "base_url": "http://stub"})
+    monkeypatch.setattr(pdf_mod, "_ocr_available", lambda s: True)
+    monkeypatch.setattr(pdf_mod, "ocr_page_markdown",
+                        lambda path, page, settings: f"## OCR 识别结果（第 {page} 页）")
+
+    md = pdf_mod.extract_markdown(pdf)
+    assert "OCR 识别结果（第 2 页）" in md
+    assert "<!-- p.2 -->" in md                       # 页码锚点仍在，引用溯源不断
+    assert '"ocr_pages": 1' in md                     # 覆盖率如实记账
+    assert "This paragraph carries a full text layer" in md   # 文本层页未受影响
+
+
+def test_ocr_failure_keeps_page_and_degrades(monkeypatch, tmp_path):
+    import paper_agent.parsing.pdf as pdf_mod
+
+    pdf = tmp_path / "scan2.pdf"
+    _scanned_pdf(pdf)
+    monkeypatch.setattr(pdf_mod, "_OCR_SETTINGS",
+                        {"enabled": True, "min_chars": 100, "base_url": "http://stub"})
+    monkeypatch.setattr(pdf_mod, "_ocr_available", lambda s: True)
+    monkeypatch.setattr(pdf_mod, "ocr_page_markdown", lambda *a, **k: None)
+
+    md = pdf_mod.extract_markdown(pdf)
+    assert '"ocr_pages": 0' in md
+    assert "OCR 服务不可用" in md                      # 失败原因留在产物里，不静默
+    assert "<!-- p.2 -->" in md                       # 该页锚点仍在，没有丢页
+    assert "This paragraph carries a full text layer" in md
+
+
+def test_ocr_service_down_skips_ocr_entirely(monkeypatch, tmp_path):
+    """服务不可达时整篇不启用 OCR：不逐页等超时，也不丢任何页。"""
+    import paper_agent.parsing.pdf as pdf_mod
+
+    pdf = tmp_path / "scan3.pdf"
+    _scanned_pdf(pdf)
+    monkeypatch.setattr(pdf_mod, "_OCR_SETTINGS",
+                        {"enabled": True, "min_chars": 100, "base_url": "http://stub"})
+    monkeypatch.setattr(pdf_mod, "_ocr_available", lambda s: False)
+    called = {"n": 0}
+    monkeypatch.setattr(pdf_mod, "ocr_page_markdown",
+                        lambda *a, **k: called.__setitem__("n", called["n"] + 1) or "x")
+
+    md = pdf_mod.extract_markdown(pdf)
+    assert called["n"] == 0
+    assert '"ocr_pages": 0' in md
+    assert "This paragraph carries a full text layer" in md
+
+
+def test_ocr_disabled_is_unchanged(monkeypatch, tmp_path):
+    import paper_agent.parsing.pdf as pdf_mod
+
+    pdf = tmp_path / "scan4.pdf"
+    _scanned_pdf(pdf)
+    monkeypatch.setattr(pdf_mod, "_OCR_SETTINGS", {"enabled": False})
+    monkeypatch.setattr(pdf_mod, "_ocr_available", lambda s: True)
+    called = {"n": 0}
+    monkeypatch.setattr(pdf_mod, "ocr_page_markdown",
+                        lambda *a, **k: called.__setitem__("n", called["n"] + 1) or "x")
+
+    md = pdf_mod.extract_markdown(pdf)
+    assert called["n"] == 0                           # 关闭时一次都不调
+    assert '"ocr_pages": 0' in md

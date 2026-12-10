@@ -1,4 +1,4 @@
-"""LLM 客户端：OpenAI 兼容封装，读 config.yaml 的 llm 节与 .env 的 Key。
+"""LLM 客户端：OpenAI Chat Completions 与 Anthropic Messages。
 
 extraction 与 rag/qa 共用；返回 (文本, token用量)，方便记账。
 免费档限流（如智谱 429/1305）是常态，chat 内置指数退避重试。
@@ -15,9 +15,11 @@ import re
 import time
 from dataclasses import dataclass, field
 
+import httpx
 from openai import OpenAI, RateLimitError
 
-from paper_agent.config import load_config, resolve_endpoint
+from paper_agent.anthropic_messages import messages_request
+from paper_agent.config import EndpointConfig, ModelProtocol, load_config, resolve_endpoint
 from paper_agent.observability import task_config, normalize_usage
 from paper_agent.provider_calls import provider_call
 
@@ -25,6 +27,10 @@ _JSON_FENCE_RE = re.compile(r"^\s*```(?:json)?\s*(.*?)\s*```\s*$", re.DOTALL)
 
 _MAX_ATTEMPTS = 4
 _BACKOFF_SECONDS = (10, 20, 40)
+
+
+class ModelResponseError(RuntimeError):
+    """The endpoint returned a response outside the chat completion protocol."""
 
 
 @dataclass
@@ -58,6 +64,8 @@ def _complete(
     thinking: bool | None,
     tools: list[dict] | None = None,
     tool_choice: str | None = None,
+    timeout: float = 180,
+    retry: bool = True,
 ) -> ChatResponse:
     """限流退避重试的补全核心（chat / chat_with_tools 共用）。"""
     cfg = cfg or task_config() or load_config()
@@ -66,7 +74,19 @@ def _complete(
     ep = resolve_endpoint(cfg["llm"])
     if not ep.api_key:
         raise RuntimeError("未配置 LLM API Key：请复制 .env.example 为 .env 并填入 Key")
-    client = OpenAI(base_url=ep.base_url, api_key=ep.api_key, timeout=180, max_retries=0)
+    if ep.protocol == "anthropic":
+        result = provider_call(
+            lambda: messages_request(ep, messages, max_tokens=max_tokens, timeout=timeout, tools=tools, tool_choice=tool_choice),
+            model=ep.model, usage_of=lambda r: r.get("usage", {}), attempts=3 if retry else 1,
+        )
+        text = "".join(block["text"] for block in result["content"] if block["type"] == "text")
+        calls = [
+            ToolCall(id=block["id"], name=block["name"], arguments=json.dumps(block["input"], ensure_ascii=False))
+            for block in result["content"] if block["type"] == "tool_use"
+        ]
+        usage = {key: value for key, value in normalize_usage(result.get("usage")).items() if key != "total"}
+        return ChatResponse(content=text or None, tool_calls=calls, usage={**usage, "model": ep.model})
+    client = OpenAI(base_url=ep.base_url, api_key=ep.api_key, timeout=timeout, max_retries=0)
     extra: dict = {}
     if thinking is not None:
         extra["extra_body"] = (
@@ -77,16 +97,23 @@ def _complete(
         extra["tools"] = tools
         if tool_choice:
             extra["tool_choice"] = tool_choice
-    last_exc: RateLimitError | None = None
-    for attempt in range(_MAX_ATTEMPTS):
-        try:
-            resp = provider_call(lambda: client.chat.completions.create(
+    def request():
+        response = client.chat.completions.create(
                 model=ep.model,
                 messages=messages,
                 max_tokens=max_tokens,
                 temperature=temperature,
                 **extra,
-            ), model=ep.model, retry_rate_limit=False)
+        )
+        if not getattr(response, "choices", None):
+            raise ModelResponseError("模型接口未返回有效的对话响应，请检查设置中的 Base URL。")
+        return response
+
+    attempts = _MAX_ATTEMPTS if retry else 1
+    last_exc: RateLimitError | None = None
+    for attempt in range(attempts):
+        try:
+            resp = provider_call(request, model=ep.model, retry_rate_limit=False, attempts=3 if retry else 1)
             usage = resp.usage
             usage_dict = {k: v for k, v in normalize_usage(usage).items() if k != 'total'}
             usage_dict['model'] = ep.model
@@ -106,11 +133,11 @@ def _complete(
             if code == "1113" or "余额不足" in message or "insufficient_quota" in (code, error.get("type")):
                 raise RuntimeError("模型账户余额不足或无可用额度：请在设置中切换可用模型或补充额度。") from exc
             last_exc = exc
-            if attempt < _MAX_ATTEMPTS - 1:
+            if attempt < attempts - 1:
                 wait = _BACKOFF_SECONDS[min(attempt, len(_BACKOFF_SECONDS) - 1)]
                 time.sleep(wait)
     raise RuntimeError(
-        f"LLM 连续 {_MAX_ATTEMPTS} 次被限流（免费档调用频率限制），已退避重试无效：{last_exc}"
+        f"LLM 被限流（调用 {attempts} 次）：{last_exc}"
     ) from last_exc
 
 
@@ -121,6 +148,8 @@ def chat(
     temperature: float = 0.2,
     cfg: dict | None = None,
     thinking: bool | None = None,
+    timeout: float = 180,
+    retry: bool = True,
 ) -> tuple[str, dict]:
     """一次对话补全，限流时自动退避重试。返回 (回复文本, {"prompt": n, "completion": n, "model": name})。
 
@@ -129,7 +158,7 @@ def chat(
     吃光 max_tokens 导致 content 为空（M5 实测踩坑）。
     """
     resp = _complete(
-        messages, max_tokens=max_tokens, temperature=temperature, cfg=cfg, thinking=thinking
+        messages, max_tokens=max_tokens, temperature=temperature, cfg=cfg, thinking=thinking, timeout=timeout, retry=retry
     )
     return (resp.content or "", resp.usage)
 
@@ -143,6 +172,8 @@ def chat_with_tools(
     temperature: float = 0.2,
     cfg: dict | None = None,
     thinking: bool | None = False,
+    timeout: float = 180,
+    retry: bool = True,
 ) -> ChatResponse:
     """带工具注册表的补全：返回完整 ChatResponse（含 tool_calls）。
 
@@ -157,10 +188,12 @@ def chat_with_tools(
         thinking=thinking,
         tools=tools,
         tool_choice=tool_choice,
+        timeout=timeout,
+        retry=retry,
     )
 
 
-def test_endpoint(*, base_url: str, api_key: str, model: str) -> tuple[bool, str]:
+def test_endpoint(*, base_url: str, api_key: str, model: str, protocol: ModelProtocol = "openai") -> tuple[bool, str]:
     """设置页「测试连接」：单次试探性补全，不走限流重试核心。
 
     chat/_complete 的 4 次退避重试要等 70 秒，不适合交互式检测；这里
@@ -168,18 +201,23 @@ def test_endpoint(*, base_url: str, api_key: str, model: str) -> tuple[bool, str
     """
     if not (base_url and api_key and model):
         return False, "Base URL、API Key、模型名均不能为空"
+    messages = [{"role": "user", "content": "ping"}]
     try:
-        client = OpenAI(base_url=base_url, api_key=api_key, timeout=20, max_retries=0)
         t0 = time.monotonic()
-        resp = client.chat.completions.create(
-            model=model,
-            messages=[{"role": "user", "content": "ping"}],
-            max_tokens=8,
-            temperature=0,
-        )
+        if protocol == "anthropic":
+            ep = EndpointConfig(base_url, model, api_key, protocol)
+            result = messages_request(ep, messages, max_tokens=8, timeout=20)
+            name = result.get("model") or model
+        else:
+            client = OpenAI(base_url=base_url, api_key=api_key, timeout=20, max_retries=0)
+            resp = client.chat.completions.create(model=model, messages=messages, max_tokens=8, temperature=0)
+            if not getattr(resp, "choices", None):
+                return False, "模型接口未返回有效的对话响应，请检查设置中的 Base URL。"
+            name = getattr(resp, "model", None) or model
         ms = int((time.monotonic() - t0) * 1000)
-        name = getattr(resp, "model", None) or model
         return True, f"连通正常（{ms} ms，模型 {name}）"
+    except httpx.HTTPStatusError as exc:
+        return False, f"Anthropic Messages 请求失败（HTTP {exc.response.status_code}）"
     except Exception as exc:  # 网络/鉴权/模型名错误都要给用户可读信息
         return False, f"{type(exc).__name__}: {exc}"[:300]
 

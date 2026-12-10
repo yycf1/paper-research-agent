@@ -1,4 +1,4 @@
-"""Web API 测试：TestClient 全离线（monkeypatch 外部 IO 与 LLM）。"""
+﻿"""Web API 测试：TestClient 全离线（monkeypatch 外部 IO 与 LLM）。"""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 
 from paper_agent.library import Library
 from paper_agent.models import Paper
-from paper_agent.server import routes as rt
+from paper_agent.server import deps
 from paper_agent.server.app import create_app
 
 
@@ -37,8 +37,8 @@ def _seed(tmp_path) -> Library:
 
 def _client(monkeypatch, tmp_path) -> TestClient:
     cfg = {"data_dir": str(tmp_path / "data"), "proxy": "", "sources": {}}
-    monkeypatch.setattr(rt, "load_config", lambda: cfg)
-    monkeypatch.setattr(rt, "VectorStore", _FakeStore)
+    monkeypatch.setattr(deps, "load_config", lambda: cfg)
+    monkeypatch.setattr(deps, "VectorStore", _FakeStore)
     return TestClient(create_app())
 
 
@@ -114,7 +114,7 @@ def test_search_preview_and_ingest(monkeypatch, tmp_path):
             source_hits={"openalex": 2},
         )
 
-    monkeypatch.setattr(rt, "search_sources", fake_sources)
+    monkeypatch.setattr(deps, "search_sources", fake_sources)
     r = client.post("/api/search", json={"query": "gnn"})
     assert r.status_code == 200
     data = r.json()
@@ -141,7 +141,7 @@ def test_search_preview_and_ingest(monkeypatch, tmp_path):
     def bad_sources(query, **k):
         raise ValueError("未知数据源：foo")
 
-    monkeypatch.setattr(rt, "search_sources", bad_sources)
+    monkeypatch.setattr(deps, "search_sources", bad_sources)
     assert client.post("/api/search", json={"query": "x"}).status_code == 400
     lib.close()
 
@@ -164,8 +164,8 @@ def test_ingest_download_is_explicit_and_runs_without_analysis(monkeypatch, tmp_
         target.write_bytes(b"download boundary fixture")
         return target
 
-    monkeypatch.setattr(rt, "process_paper", forbidden)
-    monkeypatch.setattr(rt, "run_pipeline", forbidden)
+    monkeypatch.setattr(deps, "process_paper", forbidden)
+    monkeypatch.setattr(deps, "run_pipeline", forbidden)
     monkeypatch.setattr(acq, "download_pdf", download)
     payload = {"papers": [{"source": "local", "source_id": "local:new", "title": "New download",
                            "pdf_urls": ["https://example.org/paper.pdf"]}]}
@@ -257,7 +257,7 @@ def test_delete_paper(monkeypatch, tmp_path):
     def fake_delete(sid, *, cfg, lib):
         return lib.delete(sid)
 
-    monkeypatch.setattr(rt, "delete_paper", fake_delete)
+    monkeypatch.setattr(deps, "delete_paper", fake_delete)
     assert client.delete("/api/papers/openalex:W2").json()["ok"] is True
     lib = Library(tmp_path / "data" / "library.db")
     try:
@@ -281,7 +281,7 @@ def test_upload_paper(monkeypatch, tmp_path):
         lib.set_status("local:test-aabbccdd", "downloaded", pdf_path=str(path))
         return lib.get("local:test-aabbccdd"), True
 
-    monkeypatch.setattr(rt, "import_local_file", fake_import)
+    monkeypatch.setattr(deps, "import_local_file", fake_import)
     r = client.post("/api/papers/upload", files={"file": ("my paper.pdf", b"%PDF-fake", "application/pdf")})
     assert r.status_code == 201
     data = r.json()
@@ -303,7 +303,7 @@ def test_ask_endpoint(monkeypatch, tmp_path):
     def fake_answer(question, *, retriever, k=8, paper_id=None, **kw):
         return "答案 [1]", [_Hit("openalex:W1", "methods"), _Hit("openalex:W1", "methods")]
 
-    monkeypatch.setattr(rt, "answer_question", fake_answer)
+    monkeypatch.setattr(deps, "answer_question", fake_answer)
     r = client.post("/api/ask", json={"question": "用了什么方法？"})
     assert r.status_code == 200
     data = r.json()
@@ -322,7 +322,7 @@ def test_ask_multiple_papers_and_answer_metadata(monkeypatch, tmp_path):
                      retrieval={"notes": ["向量检索不可用，本次降级为 BM25 关键词检索。"]})
         return "本次未召回", []
 
-    monkeypatch.setattr(rt, "answer_question", answer)
+    monkeypatch.setattr(deps, "answer_question", answer)
     response = client.post("/api/ask", json={"question": "methods", "paper_ids": ["W1", "W2"]})
     assert response.status_code == 200
     assert response.json()["answer_status"] == "no_hits"
@@ -344,7 +344,7 @@ def test_direct_comparison_uses_selected_papers_without_answer_model(monkeypatch
         seen.append(paper_id)
         return [Hit(paper_id, "T", "Method", 1, "graph evidence", 0.1, chunk_id=paper_id + "::0")]
 
-    monkeypatch.setattr(rt, "_retriever", lambda: SimpleNamespace(store=SimpleNamespace(count=lambda: 2), retrieve=retrieve))
+    monkeypatch.setattr(deps, "retriever", lambda: SimpleNamespace(store=SimpleNamespace(count=lambda: 2), retrieve=retrieve))
     response = client.post("/api/compare", json={"topic": "metrics", "paper_ids": ["W1", "W2"]})
     assert response.status_code == 200
     assert seen == ["openalex:W1", "openalex:W2"]
@@ -363,7 +363,7 @@ def test_chat_endpoint(monkeypatch, tmp_path):
         notes, new_papers, sources = [], [], []
         routing, telemetry, answer_status = {}, {}, ''
 
-    monkeypatch.setattr(rt, "handle_message", lambda msg, **k: _Reply())
+    monkeypatch.setattr(deps, "handle_message", lambda msg, **k: _Reply())
     r = client.post("/api/chat", json={"message": "看看状态"})
     assert r.status_code == 200
     assert r.json()["intent"] == "status"
@@ -381,7 +381,7 @@ def test_chat_endpoint_persists_session(monkeypatch, tmp_path):
         notes, new_papers, sources = [], [], []
         routing, telemetry, answer_status = {}, {}, ''
 
-    monkeypatch.setattr(rt, "handle_message", lambda msg, **k: _Reply())
+    monkeypatch.setattr(deps, "handle_message", lambda msg, **k: _Reply())
     r = client.post("/api/chat", json={"message": "看看状态"})
     assert r.status_code == 200
     data = r.json()
@@ -406,7 +406,7 @@ def test_chat_endpoint_persists_session(monkeypatch, tmp_path):
         seen["allow_ingest"] = kwargs.get("allow_ingest")
         return _Reply()
 
-    monkeypatch.setattr(rt, "handle_message", _capture)
+    monkeypatch.setattr(deps, "handle_message", _capture)
     r2 = client.post("/api/chat", json={"message": "详细说说", "session_id": sid})
     assert r2.json()["session_id"] == sid
     assert seen["history"] and seen["history"][0] == ("看看状态", "库里有 2 篇")
@@ -430,7 +430,7 @@ def test_run_job_lifecycle(monkeypatch, tmp_path):
             "selected": ["openalex:W1", "openalex:W2"],
         }
 
-    monkeypatch.setattr(rt, "run_pipeline", fake_pipeline)
+    monkeypatch.setattr(deps, "run_pipeline", fake_pipeline)
     r = client.post("/api/jobs/run", json={"query": "gnn"})
     assert r.status_code == 202
     job = r.json()
@@ -455,7 +455,7 @@ def test_process_paper_job(monkeypatch, tmp_path):
                 "stages": [{"stage": "download", "label": "下载全文", "status": "ok",
                             "detail": "ok", "duration_ms": 12}]}
 
-    monkeypatch.setattr(rt, "process_paper", fake_process)
+    monkeypatch.setattr(deps, "process_paper", fake_process)
     r = client.post("/api/papers/openalex:W1/process")
     assert r.status_code == 202
     job = r.json()
@@ -485,7 +485,7 @@ def test_process_job_streams_stages(monkeypatch, tmp_path):
             progress([st])
         return {"source_id": sid, "final_status": "downloaded", "stages": [st]}
 
-    monkeypatch.setattr(rt, "process_paper", fake_process)
+    monkeypatch.setattr(deps, "process_paper", fake_process)
     job = client.post("/api/papers/openalex:W1/process").json()
     saw_running = False
     for _ in range(60):
@@ -508,7 +508,7 @@ def test_plan_paper_endpoint(monkeypatch, tmp_path):
     def fake_plan(sid, *, cfg, lib):
         return "## 复现目标\n对齐指标。", {"prompt": 10, "completion": 5}
 
-    monkeypatch.setattr(rt, "generate_repro_plan", fake_plan)
+    monkeypatch.setattr(deps, "generate_repro_plan", fake_plan)
     r = client.post("/api/papers/openalex:W1/plan")
     assert r.status_code == 200
     assert r.json()["repro_plan"].startswith("## 复现目标")
@@ -517,8 +517,33 @@ def test_plan_paper_endpoint(monkeypatch, tmp_path):
     def fail_plan(sid, *, cfg, lib):
         raise ValueError("尚未生成实验知识（experiment.json）：先运行 pa analyze 或「一键处理」")
 
-    monkeypatch.setattr(rt, "generate_repro_plan", fail_plan)
+    monkeypatch.setattr(deps, "generate_repro_plan", fail_plan)
     assert client.post("/api/papers/openalex:W1/plan").status_code == 400
+
+
+def test_delete_job(monkeypatch, tmp_path):
+    """任务记录删除：已结束可删（jobs.db 行同步移除）、running 拒绝、未知 404。"""
+    _seed(tmp_path).close()
+    client = _client(monkeypatch, tmp_path)
+    from paper_agent.server import jobs as jobs_mod
+
+    registry = jobs_mod.registry_for({"data_dir": str(tmp_path / "data")})
+    done = jobs_mod.Job(id="job-done-1", kind="download_papers", status="done",
+                        result={"source_ids": [], "items": []}, started_at=1.0, finished_at=2.0)
+    running = jobs_mod.Job(id="job-run-1", kind="process_paper", status="running",
+                           result={"source_id": "openalex:W1"}, started_at=3.0)
+    registry.save(done)
+    registry.save(running)
+
+    assert client.delete("/api/jobs/job-done-1").status_code == 200
+    assert registry.get("job-done-1") is None  # 内存表已移除
+    # jobs.db 行也同步移除：新注册表（模拟重启）不再读回这条记录
+    fresh = jobs_mod.JobRegistry(tmp_path / "data" / "jobs.db")
+    assert fresh.get("job-done-1") is None
+
+    assert client.delete("/api/jobs/job-run-1").status_code == 409
+    assert registry.get("job-run-1") is not None
+    assert client.delete("/api/jobs/no-such").status_code == 404
 
 
 # ---------------------------------------------------------------------------

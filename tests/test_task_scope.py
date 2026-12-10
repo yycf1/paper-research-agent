@@ -1,4 +1,4 @@
-"""Offline regressions for host scope, side effects and retrieval boundaries."""
+﻿"""Offline regressions for host scope, side effects and retrieval boundaries."""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ from paper_agent.llm import ChatResponse
 from paper_agent.models import Paper
 from paper_agent.rag.qa import Retriever, answer_question
 from paper_agent.rag.vectorstore import Hit, VectorStore
-from paper_agent.server.routes import _history_task
+from paper_agent.server.agent_jobs import history_task
 
 
 @pytest.fixture
@@ -108,7 +108,7 @@ def test_scope_persists_in_prompt_trace_and_history(context, tmp_path):
     assert ex.execute("library_status", "{}").data["scope"] == "selected_papers"
     expected = ["openalex:W1", "openalex:W2"]
     assert json.loads(trace.read_text(encoding="utf-8").splitlines()[0])["allowed_paper_ids"] == expected
-    assert _history_task(trace, with_steps=True)["allowed_paper_ids"] == expected
+    assert history_task(trace, with_steps=True)["allowed_paper_ids"] == expected
 
 
 def test_history_keeps_comparison_evidence(tmp_path):
@@ -118,7 +118,7 @@ def test_history_keeps_comparison_evidence(tmp_path):
                {"type": "step", "step": 1, "tool": "compare_papers", "comparison": comparison},
                {"type": "final", "answer": "done", "stopped_reason": "final"}]
     trace.write_text("\n".join(json.dumps(r) for r in records), encoding="utf-8")
-    assert _history_task(trace, with_steps=True)["steps"][0]["comparison"] == comparison
+    assert history_task(trace, with_steps=True)["steps"][0]["comparison"] == comparison
 
 
 def test_both_retrieval_branches_filter_multiple_papers(tmp_path):

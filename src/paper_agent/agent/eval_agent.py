@@ -5,7 +5,7 @@
 - multi_step：多步编排（检索→挑选入库、状态→检索→入库）；
 - boundary：边界行为（域外拒绝不调工具、模糊指令澄清、空结果诚实汇报）。
 
-指标（面试叙事的核心数字）：
+核心评估指标：
 - 任务完成率 completed：显式 acceptance 的状态/证据检查通过且工具约束合规；
 - 执行结束 execution_finished：模型已停止且答案非空，不证明目标成功；
 - 工具合规 tool_ok：must_call 均成功执行 且 forbidden 零出现；

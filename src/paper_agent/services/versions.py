@@ -17,7 +17,9 @@ REPORT_CONTRACT = "report-v2-segments"
 def parser_contract() -> str:
     from paper_agent.parsing.pdf import MAX_PAGES
 
-    return f"parse-v2-appendix-{MAX_PAGES}"
+    # v4：版面感知解析（修正参考文献误剥离与图内文字剔除）
+    # v3：版面感知解析（双栏排序 / 段落合并 / 插图与公式导出），旧产物需重新解析
+    return f"parse-v4-layout-{MAX_PAGES}"
 
 
 def file_digest(path: Path) -> str:
@@ -35,7 +37,10 @@ def digest(value) -> str:
 
 def model_identity(cfg: dict, kind: str) -> dict:
     options = cfg.get(kind, {})
-    return {key: options.get(key, "") for key in ("base_url", "model")}
+    identity = {key: options.get(key, "") for key in ("base_url", "model")}
+    if kind == "llm" and options.get("protocol") == "anthropic":
+        identity["protocol"] = "anthropic"
+    return identity
 
 
 def artifact_input(markdown: str, cfg: dict, contract: str) -> str:

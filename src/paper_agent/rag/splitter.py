@@ -16,6 +16,9 @@ OVERLAP_TOKENS = 100
 _SECTION_RE = re.compile(r"^##\s+(.+?)\s*$")
 _PAGE_RE = re.compile(r"^<!--\s*p\.(\d+)\s*-->")
 _COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
+# 插图/公式的 Markdown 引用：链接和「第 N 页插图」这种说明对检索是噪声，
+# 索引前剔除（图注本身是正文，会保留）。
+_IMAGE_RE = re.compile(r"!\[[^\]]*\]\([^)]*\)")
 _CJK_RANGES = (
     (0x3000, 0x303F),  # CJK 标点
     (0x3040, 0x30FF),  # 假名
@@ -126,7 +129,7 @@ def _parse_sections(markdown: str) -> list[tuple[str, int, str]]:
         buf.append(line + "\n")
     if "".join(buf).strip():
         sections.append((name, page, "".join(buf)))
-    return [(n, p, _COMMENT_RE.sub("", b).strip()) for n, p, b in sections if b.strip()]
+    return [(n, p, _IMAGE_RE.sub("", _COMMENT_RE.sub("", b)).strip()) for n, p, b in sections if b.strip()]
 
 
 def _pack_section(

@@ -1,8 +1,8 @@
-"""意图理解一体化（route.py M5）测试：新格式解析、旧格式兼容、参数容错、域守卫。"""
+"""意图理解一体化（services/intent.py，原 graph/route.py M5）测试：新格式解析、旧格式兼容、参数容错、域守卫。"""
 
 from __future__ import annotations
 
-from paper_agent.graph.route import classify_intent, optimize_query, summarize_query_understanding
+from paper_agent.services.intent import classify_intent, optimize_query, summarize_query_understanding
 
 
 def _llm_reply(payload: str):

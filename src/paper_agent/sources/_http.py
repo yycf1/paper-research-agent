@@ -22,7 +22,13 @@ def http_get(
     proxy: str = "",
     timeout: tuple[float, float] = (10, 60),
     retries: int = 1,
+    backoff: float = 2.0,
 ) -> requests.Response:
+    """GET 并自动重试。backoff 为每次重试前的等待秒数。
+
+    跨洋链路上的失败多是「连接/握手被丢包」而非服务端返回错误，这类失败
+    重试往往立刻成功，因此 connect 超时应当设短（快速失败）而不是设长（干等）。
+    """
     proxies = {"http": proxy, "https": proxy} if proxy else None
     last_exc: requests.RequestException | None = None
     for attempt in range(retries + 1):
@@ -37,6 +43,6 @@ def http_get(
         except requests.RequestException as exc:
             last_exc = exc
             if attempt < retries:
-                time.sleep(2)
+                time.sleep(backoff)
     # requests exceptions can contain query credentials; retain the error type only.
     raise SourceUnavailable(f"网络请求失败（含 {retries} 次重试）：{type(last_exc).__name__}") from last_exc

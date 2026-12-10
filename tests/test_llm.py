@@ -1,7 +1,57 @@
-"""llm.chat 限流重试测试：monkeypatch 假客户端，不联网。"""
+"""模型协议与限流重试的离线检查。"""
 
+import json
+
+import httpx
 import pytest
 from openai import RateLimitError
+from paper_agent.config import EndpointConfig
+
+
+def test_anthropic_messages_text_usage_and_parallel_tools(monkeypatch):
+    from paper_agent import llm
+    from paper_agent.observability import CallLedger, task_observation
+
+    calls = []
+
+    def handle(request):
+        assert str(request.url) == "https://anthropic.example/proxy/v1/messages"
+        assert request.headers["x-api-key"] == "fixture-key"
+        assert request.headers["anthropic-version"] == "2023-06-01"
+        payload = json.loads(request.content)
+        calls.append(payload)
+        if len(calls) == 1:
+            blocks = [{"type": "tool_use", "id": f"toolu_{i}", "name": "read_paper", "input": {"i": i}} for i in (1, 2)]
+        else:
+            blocks = [{"type": "text", "text": "answer"}]
+        return httpx.Response(200, json={"model": "claude-fixture", "content": blocks,
+                                       "usage": {"input_tokens": 10, "output_tokens": 4}})
+
+    endpoint = EndpointConfig("https://anthropic.example/proxy/v1", "claude-fixture", "fixture-key", "anthropic")
+    monkeypatch.setattr(llm, "resolve_endpoint", lambda _: endpoint)
+    client = httpx.Client
+    monkeypatch.setattr(httpx, "Client", lambda **kwargs: client(transport=httpx.MockTransport(handle), **kwargs))
+    messages = [{"role": "system", "content": "Use the supplied sources."}, {"role": "user", "content": "Find the results."}]
+    tools = [{"type": "function", "function": {"name": "read_paper", "parameters": {"type": "object"}}}]
+
+    ledger = CallLedger()
+    with task_observation(ledger, {"llm": {}}):
+        result = llm.chat_with_tools(messages, tools=tools)
+        assert [json.loads(call.arguments) for call in result.tool_calls] == [{"i": 1}, {"i": 2}]
+        messages.append(llm.assistant_message(result.content, result.tool_calls))
+        messages.extend(llm.tool_message(call.id, {"ok": True}) for call in result.tool_calls)
+        answer = llm.chat_with_tools(messages, tools=tools)
+        assert answer.content == "answer"
+        assert ledger.summary()["prompt"] == 20
+        assert ledger.summary()["completion"] == 8
+
+    assert calls[0]["system"] == "Use the supplied sources."
+    assert calls[0]["tools"][0]["input_schema"] == {"type": "object"}
+    assert [block["tool_use_id"] for block in calls[1]["messages"][-1]["content"]] == ["toolu_1", "toolu_2"]
+    assert calls[1]["messages"][-1]["role"] == "user"
+    assert llm.test_endpoint(base_url=endpoint.base_url, model=endpoint.model, api_key=endpoint.api_key,
+                             protocol="anthropic")[0]
+    assert calls[-1]["max_tokens"] == 8
 
 
 class _FakeResp:
@@ -57,7 +107,7 @@ def test_chat_retries_on_rate_limit(monkeypatch):
     monkeypatch.setattr(llm.time, "sleep", lambda s: None)
     monkeypatch.setattr(
         llm, "resolve_endpoint",
-        lambda raw: type("E", (), {"base_url": "http://x", "model": "m", "api_key": "k"})(),
+        lambda raw: EndpointConfig("http://x", "m", "k"),
     )
     monkeypatch.setattr(llm, "load_config", lambda: {"llm": {}})
 
@@ -75,7 +125,7 @@ def test_chat_gives_up_after_max_attempts(monkeypatch):
     monkeypatch.setattr(llm.time, "sleep", lambda s: None)
     monkeypatch.setattr(
         llm, "resolve_endpoint",
-        lambda raw: type("E", (), {"base_url": "http://x", "model": "m", "api_key": "k"})(),
+        lambda raw: EndpointConfig("http://x", "m", "k"),
     )
     monkeypatch.setattr(llm, "load_config", lambda: {"llm": {}})
 
@@ -110,7 +160,7 @@ def test_balance_exhausted_is_not_retried_as_rate_limit(monkeypatch):
                                  body={"error": {"code": "1113", "message": "余额不足"}})
     monkeypatch.setattr(llm, "OpenAI", lambda **kw: _FakeClient(BalanceCompletions()))
     monkeypatch.setattr(llm, "resolve_endpoint",
-        lambda raw: type("E", (), {"base_url": "http://x", "model": "m", "api_key": "k"})())
+        lambda raw: EndpointConfig("http://x", "m", "k"))
     monkeypatch.setattr(llm.time, "sleep", lambda s: pytest.fail("余额不足不应退避重试"))
     with pytest.raises(RuntimeError, match="余额不足"):
         llm.chat([{"role": "user", "content": "hi"}], cfg={"llm": {}})

@@ -8,12 +8,38 @@ M10 起拆成两层，Web 端支持「先预览再挑选入库」：
 
 from __future__ import annotations
 
+import time
+from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FuturesTimeout
 from dataclasses import dataclass, field, replace
 
-from paper_agent.graph.route import optimize_query
+from paper_agent.services.intent import optimize_query
 from paper_agent.library import Library, PaperRecord
 from paper_agent.models import Paper, normalize_title
-from paper_agent.tools import SOURCE_MODULES, filter_valid_papers, search_source_tool
+from paper_agent.tools import SOURCE_MODULES, ToolResult, filter_valid_papers, search_source_tool
+
+# 主题优化是 LLM 调用，实测偶发抖动到几十秒。给个硬上限：
+# 超时就按原词直搜，不能让一次模型抖动把首屏拖死。
+OPTIMIZE_TIMEOUT = 10.0
+_optimize_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="query-optimize")
+
+# 多源预取的总时间预算：任何单个源卡住都不能拖死整个首屏。
+# 正常单源 1~3s；arXiv 最坏（connect 3s ×3 + 退避 0.5s ×2）约 10s，10s 能兜住。
+PREFETCH_BUDGET = 10.0
+# 多源同时检索时 arXiv 单独的时间上限。它一旦进入丢包期会把本该 2 秒出结果的
+# 多源检索拖到 10 秒，所以只给它 6s（够两次连接尝试），失败就让其它源先出。
+ARXIV_SHARED_BUDGET = 6.0
+
+
+
+def _safe_optimize(query: str) -> dict:
+    """带超时的查询优化；任何失败/超时都降级为「原样直搜」。"""
+    future = _optimize_pool.submit(optimize_query, query)
+    try:
+        return future.result(timeout=OPTIMIZE_TIMEOUT)
+    except Exception:
+        future.cancel()
+        return {"topics": [query.strip()], "year_from": None, "max_results": None, "optimized": False}
 
 
 @dataclass
@@ -99,7 +125,7 @@ def search_sources(
     if raw:
         plan = {"topics": [query], "year_from": year_from, "max_results": None, "optimized": False}
     else:
-        plan = optimize_query(query)
+        plan = _safe_optimize(query)
     eff_year = year_from or plan.get("year_from")
     eff_max = plan.get("max_results") or max_results
 
@@ -135,6 +161,85 @@ def search_sources(
         trimmed += len(papers) - len(kept)
         return kept
 
+    # 查询词 × 数据源 全并行预取。3 个主题 × 3 个源串行要跑 9 次 HTTP，
+    # 首屏能被拖到十几秒；这里只并发网络请求，去重与账本写入仍在主线程
+    # 按「查询词外层、数据源内层」的固定顺序做，结果与串行版一致。
+    prefetched: dict[tuple[str, str], ToolResult] = {}
+
+    def _fetch_one(keyword: str | list[str], name: str) -> ToolResult:
+        email = (source_cfg.get(name) or {}).get("email", "") or ""
+        try:
+            return search_source_tool(
+                name, query=keyword, max_results=eff_max, year_from=eff_year,
+                proxy=proxy, email=email,
+                field=field, author=author, sort=sort,
+                year_to=year_to, oa_only=oa_only,
+            )
+        except Exception as exc:  # 单源异常不能拖垮整轮检索
+            return ToolResult(tool="search_papers", status="degraded",
+                              error=f"{type(exc).__name__}: {exc}"[:200])
+
+    def _prefetch(topics: list[str]) -> None:
+        """查询词 × 数据源 全并行预取。
+
+        两个关键取舍：
+        1. arXiv 官方限速 1 req/3s，且对突发并发连接会静默丢包（表现为 connect
+           超时）。所以它的多个检索词合并成一次 OR 请求，而不是每个词各打一次；
+        2. 整体有 PREFETCH_BUDGET 预算，超时未返回的源按「本次不可用」降级，
+           慢源不能把首屏拖死。
+        """
+        enabled = [n for n in names if (source_cfg.get(n) or {}).get("enabled", True)]
+        if not enabled:
+            return
+        merged_arxiv = len(topics) > 1 and "arxiv" in enabled
+
+        keys: list[tuple[str, str]] = []
+        for topic in topics:
+            for name in enabled:
+                if merged_arxiv and name == "arxiv":
+                    continue
+                keys.append((topic, name))
+
+        pool = ThreadPoolExecutor(max_workers=min(8, len(keys) + 1))
+        try:
+            futures = {k: pool.submit(_fetch_one, k[0], k[1]) for k in keys}
+            arxiv_future = (
+                pool.submit(_fetch_one, list(topics), "arxiv") if merged_arxiv else None
+            )
+            started = time.monotonic()
+
+            def _settle(target: dict, key, source: str, future) -> None:
+                budget = (
+                    ARXIV_SHARED_BUDGET
+                    if source == "arxiv" and len(enabled) > 1
+                    else PREFETCH_BUDGET
+                )
+                remain = started + budget - time.monotonic()
+                try:
+                    target[key] = future.result(timeout=max(0.5, remain))
+                except FuturesTimeout:
+                    target[key] = ToolResult(
+                        tool="search_papers", status="degraded",
+                        error=f"{source} 响应超时（超过 {budget:.0f}s 预算），已跳过",
+                    )
+
+            for key, future in futures.items():
+                _settle(prefetched, key, key[1], future)
+            if arxiv_future is not None:
+                holder: dict = {}
+                _settle(holder, (topics[0], "arxiv"), "arxiv", arxiv_future)
+                merged = holder[(topics[0], "arxiv")]
+                prefetched[(topics[0], "arxiv")] = merged
+                # 合并结果已含全部检索词的命中，其余词位补空结果占位，
+                # 避免同一批论文被按词重复计一次 source_hits。
+                for t in topics[1:]:
+                    prefetched[(t, "arxiv")] = ToolResult(
+                        tool="search_papers", status="ok", data=[]
+                    )
+        finally:
+            # 不等待超时线程：它们会在自身 connect/read 超时后自然结束
+            pool.shutdown(wait=False, cancel_futures=True)
+
     def _search_one(keyword: str) -> int:
         """对单个查询词跑全部源并就地去重，返回各源返回的候选总数。"""
         hits = 0
@@ -142,13 +247,7 @@ def search_sources(
             if not (source_cfg.get(name) or {}).get("enabled", True):
                 result.notes.append(f"{name}：已在 config.yaml 停用，跳过")
                 continue
-            email = (source_cfg.get(name) or {}).get("email", "") or ""
-            tool_result = search_source_tool(
-                name, query=keyword, max_results=eff_max, year_from=eff_year,
-                proxy=proxy, email=email,
-                field=field, author=author, sort=sort,
-                year_to=year_to, oa_only=oa_only,
-            )
+            tool_result = prefetched.pop((keyword, name), None) or _fetch_one(keyword, name)
             if tool_result.status == "fatal":
                 result.notes.append(f"{name}：{tool_result.error}")
                 result.degraded_sources[name] = tool_result.error
@@ -185,13 +284,22 @@ def search_sources(
                 seen[f"t:{normalize_title(p.title)}"] = rep
         return hits
 
+    _prefetch(list(plan["topics"]))
     for topic in plan["topics"]:
         result.total_hits += _search_one(topic)
 
-    # 优化后的检索词全军覆没 → 回退原始词重搜一轮
+    # 优化后的检索词全军覆没 → 回退原始词重搜一轮。
+    # 本轮已降级的源不参与回退：只勾了单个源（比如 arXiv）时，已经知道它超时/熔断，
+    # 再打一遍只是把同样的等待重复给用户，体感上就是全流程凭空翻倍。
     if result.total_hits == 0 and plan.get("optimized"):
-        result.notes.append("优化后的检索词没有结果，回退原始词重搜")
-        result.total_hits = _search_one(query)
+        usable = [n for n in names if n not in result.degraded_sources]
+        if usable:
+            result.notes.append("优化后的检索词没有结果，回退原始词重搜")
+            names[:] = usable
+            _prefetch([query])
+            result.total_hits = _search_one(query)
+        else:
+            result.notes.append("所有数据源本轮均不可用，跳过回退重搜")
     if trimmed:
         result.notes.append(f"已按过滤条件剔除 {trimmed} 条不符合的结果")
     return result
@@ -202,6 +310,7 @@ def ingest_papers(
     *,
     lib: Library,
     tag: str | None = None,
+    commit: bool = True,
 ) -> IngestResult:
     """把选中的候选入库；再次对照账本去重（预览与入库之间库可能已变化）。"""
     out = IngestResult()
@@ -209,7 +318,7 @@ def ingest_papers(
         duplicate_id = lib.find_duplicate(p)
         if duplicate_id and duplicate_id != p.source_id:
             p = replace(p, source_id=duplicate_id)
-        is_new = lib.upsert_paper(p, tag=tag)
+        is_new = lib.upsert_paper(p, tag=tag, commit=commit)
         if p.source_id not in out.selected_ids:
             out.selected_ids.append(p.source_id)
         if is_new:

@@ -14,7 +14,9 @@ import time
 from paper_agent import paths
 from paper_agent.config import load_config
 from paper_agent.download import safe_dirname
+from paper_agent import library
 from paper_agent.llm import chat
+from paper_agent.notes import NoteStore
 from paper_agent.rag.citations import check_citations
 from paper_agent.rag.embedder import embed
 from paper_agent.rag.hybrid import bm25, fuse
@@ -28,13 +30,14 @@ from paper_agent.observability import (CallLedger, current_ledger, task_observat
 
 MAX_HISTORY_TURNS = 3
 
-_PROMPT = """你是论文阅读助手。只依据下方论文片段回答问题，并遵守：
+_PROMPT = """你是论文阅读助手。只依据下方片段回答问题，并遵守：
 1. 关键结论处用 [编号] 标注出处（编号对应片段序号）；
 2. 若片段不足以回答问题，回答「论文库中的内容未提及」，不要用已有一知识编造；
 3. 回答简洁，用中文。
 4. 必须核对全部片段；直接证据可能出现在后面的片段、英文表格或正文中。只要有明确证据，就提取回答并引用该片段；不要因为第一个片段没写就拒答。
+5. 片段可能来自论文原文，也可能来自我自己的阅读笔记。引用笔记时请说明这是「我的笔记里的理解」，不要当成论文的原文结论。
 
-论文片段：
+片段：
 {context}
 
 问题：{question}"""
@@ -55,19 +58,18 @@ class Retriever:
                  trace: dict | None = None) -> list[Hit]:
         scope = query_scope(paper_id, paper_ids)
         self.notes = []
+        # 个人笔记作为第三路召回：与 dense/sparse 一起进 RRF 融合，走同一套 rerank。
+        # 笔记是用户自己的理解，和论文证据在答案里地位不同，见 build_context 的标注。
+        note_hits = self.retrieve_notes(query, scope)
         # Exclude tombstones before either retrieval branch or version validation.
-        ledger = paths.data_dir(self.cfg) / "library.db"
-        if ledger.is_file():
-            import sqlite3
-            with sqlite3.connect(ledger.resolve().as_uri() + "?mode=ro", uri=True) as conn:
-                tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-                pending = {row[0] for row in conn.execute("SELECT source_id FROM pending_deletions")} if "pending_deletions" in tables else set()
-                if pending:
-                    requested = scope.get("paper_ids") or ([paper_id] if paper_id else None)
-                    ids = [sid for sid in (requested or [row[0] for row in conn.execute("SELECT source_id FROM papers")]) if sid not in pending]
-                    if not ids:
-                        return []
-                    scope = {"paper_ids": ids}
+        visible = library.visible_paper_ids(
+            paths.data_dir(self.cfg) / "library.db",
+            scope.get("paper_ids") or ([paper_id] if paper_id else None),
+        )
+        if visible is not None:
+            if not visible:
+                return []
+            scope = {"paper_ids": visible}
         started = time.perf_counter()
         options = self.cfg.get("retrieval", {})
         hybrid = options.get("hybrid", True) and callable(getattr(self.store, "all_hits", None))
@@ -116,10 +118,14 @@ class Retriever:
                 self.notes.append("向量检索不可用，本次降级为 BM25 关键词检索。")
         if mode == "hybrid":
             stage_started = time.perf_counter()
-            hits = fuse(dense, sparse, k=depth)
+            hits = fuse(dense, sparse, note_hits, k=depth)
             capture_stage(trace, "fused", hits, started=stage_started)
         else:
             hits = sparse if mode == "bm25" else dense
+            # 纯向量 / 纯 BM25 模式下笔记仍按关键词命中，用 RRF 与主路合并，
+            # 不为了笔记把整个检索模式改掉
+            if note_hits:
+                hits = fuse(hits, note_hits, k=depth)
         rcfg = self.cfg.get("reranker", {})
         if mode == "hybrid" and rcfg.get("enabled", False) and hits:
             stage_started = time.perf_counter()
@@ -140,6 +146,41 @@ class Retriever:
             trace["notes"] = list(self.notes)
             trace["timings_ms"]["total"] = round((time.perf_counter() - started) * 1000, 3)
         return hits[:k]
+
+    def retrieve_notes(self, query: str, scope: dict) -> list[Hit]:
+        """笔记召回：整条笔记当一个块，用与 sparse 路相同的 BM25 打分。
+
+        - 开关关闭 / 没有笔记 / 空查询 → 空列表，对原有检索零影响；
+        - scope 限定了论文范围时，只召回挂在这些论文下的笔记，独立笔记不掺和
+          （用户明确说「只看这两篇」，不该把无关笔记塞进上下文）；
+        - 笔记没有 embedding，所以任何检索模式下都只按关键词命中，用 RRF 与主路合并。
+        """
+        if not (self.cfg.get("notes", {}) or {}).get("in_retrieval", True):
+            return []
+        if not query.strip():
+            return []
+        ledger = paths.data_dir(self.cfg) / "library.db"
+        if not ledger.is_file():
+            return []
+        store = NoteStore(ledger)
+        try:
+            allowed = scope.get("paper_ids")
+            if allowed:
+                keep = set(allowed)
+                notes = [n for n in store.list(paper_id=None) if n.paper_id in keep]
+            else:
+                notes = store.list(paper_id=None)
+        finally:
+            store.close()
+        if not notes:
+            return []
+        corpus = [
+            Hit(paper_id=f"note:{n.id}", title=n.title, section="我的笔记", page=0,
+                text=n.body or n.title, distance=0.0, chunk_id=f"note:{n.id}", mode="note")
+            for n in notes
+        ]
+        depth = max(1, int((self.cfg.get("retrieval", {}) or {}).get("candidate_k", 20)))
+        return bm25(query, corpus, depth)
 
     def check_sources(self, hits: list[Hit]) -> None:
         checked = {}
@@ -162,9 +203,12 @@ def build_context(hits: list[Hit]) -> str:
     """检索命中 → 带编号的上下文块。"""
     blocks = []
     for i, h in enumerate(hits, start=1):
-        origin = f"论文《{h.title}》· {h.section}"
-        if h.page:
-            origin += f" · 第{h.page}页"
+        if getattr(h, "mode", "") == "note":
+            origin = f"我的笔记《{h.title}》"
+        else:
+            origin = f"论文《{h.title}》· {h.section}"
+            if h.page:
+                origin += f" · 第{h.page}页"
         blocks.append(f"[{i}] {origin}\n{h.text}")
     return "\n\n".join(blocks)
 
@@ -174,6 +218,9 @@ def sources_from_hits(hits: list[Hit]) -> list[dict]:
 
     答案里的 [n] 指片段序号；同一章节的多个片段合并为一条出处，
     n 收集该章节全部片段号（如 [1][3]）——否则正文引用与出处清单对不上。
+
+    kind 区分来源：paper=论文原文，note=我的笔记。答案引用个人笔记时，
+    前端要能标明这是用户自己的理解，不是论文里的结论。
     """
     grouped: dict[str, dict] = {}
     order: list[str] = []
@@ -186,6 +233,7 @@ def sources_from_hits(hits: list[Hit]) -> list[dict]:
                 "title": h.title,
                 "section": h.section,
                 "page": h.page,
+                "kind": "note" if getattr(h, "mode", "") == "note" else "paper",
                 "chunks": [],
             }
             order.append(key)

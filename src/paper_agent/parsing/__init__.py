@@ -16,12 +16,21 @@ def readable_chars(markdown: str) -> int:
     return len(re.sub(r"<!--.*?-->", "", markdown, flags=re.DOTALL).strip())
 
 
-def extract_markdown(path: str | Path, *, strip_references: bool = True) -> str:
-    """按扩展名分发到对应解析器；不支持的格式抛 ValueError。"""
+def extract_markdown(
+    path: str | Path,
+    *,
+    strip_references: bool = True,
+    asset_dir: str | Path | None = None,
+) -> str:
+    """按扩展名分发到对应解析器；不支持的格式抛 ValueError。
+
+    `asset_dir` 仅对 PDF 生效：插图和公式渲染成 PNG 写进该目录，
+    Markdown 里以 `images/xxx.png` 相对路径引用。
+    """
     path = Path(path)
     suffix = path.suffix.lower()
     if suffix == ".pdf":
-        return _pdf.extract_markdown(path, strip_references=strip_references)
+        return _pdf.extract_markdown(path, strip_references=strip_references, asset_dir=asset_dir)
     if suffix == ".docx":
         return _docx.extract_markdown(path)
     raise ValueError(f"不支持的文件格式：{suffix}（支持 {sorted(SUPPORTED_SUFFIXES)}）")

@@ -14,6 +14,7 @@ import json
 import os
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 
 import yaml
 from dotenv import load_dotenv
@@ -21,15 +22,19 @@ from dotenv import load_dotenv
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 CONFIG_PATH = PROJECT_ROOT / "config.yaml"
 ENV_PATH = PROJECT_ROOT / ".env"
+ModelProtocol = Literal["openai", "anthropic"]
+PROTOCOL_KEY_FIELDS = {"openai": "api_key", "anthropic": "anthropic_api_key"}
+ANTHROPIC_BASE_URL = "https://api.anthropic.com"
 
 
 @dataclass
 class EndpointConfig:
-    """一个 OpenAI 兼容服务端点（LLM 与 embedding 共用结构）。"""
+    """模型服务端点（生成与嵌入共用结构）。"""
 
     base_url: str
     model: str
     api_key: str = ""
+    protocol: ModelProtocol = "openai"
 
 
 def settings_path(cfg: dict) -> Path:
@@ -57,8 +62,21 @@ def load_config() -> dict:
             llm["base_url"] = rt["base_url"]
         if rt.get("model"):
             llm["model"] = rt["model"]
-        if rt.get("api_key"):
-            llm["runtime_api_key"] = rt["api_key"]
+        base_protocol = llm.get("protocol", "openai")
+        protocol = rt.get("protocol")
+        if protocol in ("openai", "anthropic"):
+            if protocol != base_protocol:
+                llm.pop("api_key_env", None)
+                llm.pop("runtime_api_key", None)
+                llm["base_url"] = rt.get("base_url") or (ANTHROPIC_BASE_URL if protocol == "anthropic" else "")
+                llm["model"] = rt.get("model") or ""
+            llm["protocol"] = protocol
+        key_field = PROTOCOL_KEY_FIELDS.get(llm.get("protocol", "openai"), "api_key")
+        if rt.get(key_field):
+            llm["runtime_api_key"] = rt[key_field]
+        # 笔记是否参与检索由设置弹窗控制，落在 settings.json 的 notes 节
+        if isinstance(rt.get("notes"), dict):
+            cfg["notes"] = {**(cfg.get("notes") or {}), **rt["notes"]}
     return cfg
 
 
@@ -67,9 +85,11 @@ def resolve_endpoint(raw: dict) -> EndpointConfig:
 
     runtime_api_key 仅在 llm 节出现（load_config 注入），embedding 等节不受影响。
     """
-    env_name = raw.get("api_key_env", "LLM_API_KEY")
+    protocol: ModelProtocol = "anthropic" if raw.get("protocol") == "anthropic" else "openai"
+    env_name = raw.get("api_key_env") or ("ANTHROPIC_API_KEY" if protocol == "anthropic" else "LLM_API_KEY")
     return EndpointConfig(
-        base_url=raw.get("base_url", ""),
+        base_url=raw.get("base_url", ANTHROPIC_BASE_URL if protocol == "anthropic" else ""),
         model=raw.get("model", ""),
         api_key=raw.get("runtime_api_key") or os.environ.get(env_name, ""),
+        protocol=protocol,
     )

@@ -1,9 +1,9 @@
-import json
+﻿import json
 from types import SimpleNamespace
 
 import pytest
 
-from paper_agent.graph.route import classify_intent
+from paper_agent.services.intent import classify_intent
 from paper_agent.library import Library
 from paper_agent.models import Paper
 from paper_agent.services import assistant as service
@@ -90,7 +90,7 @@ def test_dashscope_thinking_parameter(monkeypatch):
         captured.append(kw)
         return SimpleNamespace(usage=None, choices=[SimpleNamespace(message=SimpleNamespace(content='ok', tool_calls=[]))])
     monkeypatch.setattr(llm, 'OpenAI', lambda **kw: SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create))))
-    monkeypatch.setattr(llm, 'resolve_endpoint', lambda raw: SimpleNamespace(base_url=raw['base_url'], model=raw['model'], api_key='fake'))
+    monkeypatch.setattr(llm, 'resolve_endpoint', lambda raw: llm.EndpointConfig(raw['base_url'], raw['model'], 'fake'))
     llm.chat([{'role': 'user', 'content': 'hello'}], cfg={'llm': {'base_url': 'https://dashscope.aliyuncs.com/compatible-mode/v1', 'model': 'qwen', 'runtime_api_key': 'fake'}}, thinking=False)
     assert captured[0]['extra_body'] == {'enable_thinking': False}
 
@@ -121,15 +121,15 @@ def test_methods_overview_uses_each_indexed_paper_and_sources(tmp_path):
 
 def test_single_ask_catalogue_without_index_and_selected_scope(tmp_path, monkeypatch):
     from fastapi.testclient import TestClient
-    from paper_agent.server import routes
+    from paper_agent.server import deps
     from paper_agent.server.app import create_app
     cfg = {'data_dir': str(tmp_path / 'data'), 'sources': {}}
     lib = Library(tmp_path / 'data/library.db')
     for sid in ('local:a', 'local:b'):
         lib.upsert_paper(Paper(source='local', source_id=sid, title='RAG Systems'))
     lib.close()
-    monkeypatch.setattr(routes, 'load_config', lambda: cfg)
-    monkeypatch.setattr(routes, '_retriever', lambda: pytest.fail('metadata count does not need an index'))
+    monkeypatch.setattr(deps, 'load_config', lambda: cfg)
+    monkeypatch.setattr(deps, 'retriever', lambda: pytest.fail('metadata count does not need an index'))
     with TestClient(create_app()) as client:
         response = client.post('/api/ask', json={'question': 'RAG方向上有多少篇论文', 'paper_ids': ['local:a']})
     assert response.status_code == 200

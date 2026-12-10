@@ -11,7 +11,7 @@ from collections import Counter
 from dataclasses import dataclass, field
 
 from paper_agent.config import load_config
-from paper_agent.graph.route import classify_intent, summarize_query_understanding
+from paper_agent.services.intent import classify_intent, summarize_query_understanding
 from paper_agent.library import Library
 from paper_agent.llm import chat
 from paper_agent.rag.qa import Retriever, answer_question, sources_from_hits
@@ -82,8 +82,8 @@ def _handle_message(
         text = HELP_TEXT if allow_ingest else (
             "我是你的个人文献研究助手，可以分析库中研究方向、按方向统计题录、概括已索引论文的方法，并根据原文证据回答问题。"
             f"当前文本模型是 {cfg.get('llm', {}).get('model') or '尚未配置'}。"
-            "同一研究对话会保留最近语境；可以选择论文范围并比较。需要找新论文时可打开「发现论文」，"
-            "需要入库等操作时，在输入框选择「执行操作」并提交。"
+            "你可以直接说「比较这两篇论文的实验设置」或「找三篇相关论文并保存」。"
+            "比较时可先选论文，检索结束后可核对并确认保存所选题录。"
         )
         return AssistantReply("help", text, understanding=understanding)
     if intent == "off_topic":

@@ -18,7 +18,8 @@
 上下文保护（M28 滑动窗口）：function-calling 协议要求 tool_calls 与 tool
 结果一一配对、不能从中间删消息，压缩只能改写老 tool 消息的内容——最近
 keep_steps 步的结果原样保留，滑出窗口的压成一句话摘要桩；单条 tool 消息
-另有 4000 字符截断（llm.tool_message），候选列表封顶在 executor 侧。
+另有 4000 字符截断（llm.tool_message），compare_papers 的结果按剩余上下文
+自适应放宽（_compare_message_budget），候选列表封顶在 executor 侧。
 """
 
 from __future__ import annotations
@@ -33,14 +34,47 @@ from paper_agent import llm
 from paper_agent.agent.executor import ToolExecutor
 from paper_agent.llm import ChatResponse, assistant_message, tool_message
 from paper_agent.tools import ToolResult
-from paper_agent.observability import (CallLedger, task_observation, observed_call,
-                                       call_stage, current_summary)
+from paper_agent.observability import (CallLedger, current_ledger, task_observation,
+                                       observed_call, call_stage, current_summary)
 from paper_agent.agent.verification import library_snapshot, validate_contract, verify_outcome
 
 DEFAULT_MAX_STEPS = 8
 DEFAULT_TOKEN_BUDGET = 120_000
 DEFAULT_KEEP_STEPS = 4  # 最近 N 步工具结果原样保留；0 = 关闭压缩（全量回填的旧行为）
 MAX_AUTO_RETRY_WAIT = 30  # 自动重试等待上限（秒），防止 retry_after 异常大阻塞 CLI
+
+# compare_papers 结果是单条 tool 消息里最大的块（最多 6 篇 × 5 块证据 + 字段候选）。
+# 固定 100k 上限在两种情况下会当场撑爆上下文：小窗口模型（如 32k），或长任务
+# 后期对话本身已接近窗口——滑动窗口只压缩「更早」的步骤，救不了正在写入的这条。
+# 因此预算随剩余上下文自适应：窗口 − 最近一次决策调用已用量 − 预留。
+COMPARE_MSG_MAX_CHARS = 100_000
+COMPARE_MSG_MIN_CHARS = 8_000  # 自适应下限：再小不如直接走普通截断
+CONTEXT_RESERVE_TOKENS = 12_000  # 给后续轮次与最终总结留的余量
+CHARS_PER_TOKEN = 1.6  # 粗略换算：中文≈1 token/字，英文≈4 字符/token，取中间偏保守
+DEFAULT_CONTEXT_TOKENS = 128_000  # 未配置 llm.context_tokens 时的保守假设
+
+
+def _compare_message_budget(cfg: dict | None, last_prompt_tokens: int) -> int:
+    """compare_papers 单条 tool 消息的字符预算，随剩余上下文自适应。"""
+    window = int(((cfg or {}).get("llm") or {}).get("context_tokens") or DEFAULT_CONTEXT_TOKENS)
+    available = max(0, window - max(0, last_prompt_tokens) - CONTEXT_RESERVE_TOKENS)
+    return max(COMPARE_MSG_MIN_CHARS,
+               min(COMPARE_MSG_MAX_CHARS, int(available * CHARS_PER_TOKEN)))
+
+
+def _last_prompt_tokens() -> int:
+    """最近一次模型调用的 prompt 用量——最接近「当前对话已占用上下文」的信号。
+
+    台账没有记录（未开启观测或假模型不带 usage）时返回 0，预算退化为
+    全额上限，行为与固定上限一致。
+    """
+    ledger = current_ledger()
+    if ledger is None:
+        return 0
+    for call in reversed(ledger.calls):
+        if call.get("kind") == "chat" and call.get("usage_known"):
+            return int(call.get("usage", {}).get("prompt", 0) or 0)
+    return 0
 
 SYSTEM_PROMPT = """你是 paper-agent，一个论文研究 Agent。通过调用工具完成用户任务：
 
@@ -255,7 +289,7 @@ def _compact_context(
     return target
 
 
-def _run_agent_task(
+def run_tool_loop(
     task: str,
     *,
     executor: ToolExecutor,
@@ -265,8 +299,9 @@ def _run_agent_task(
     keep_steps: int | None = None,
     chat_fn: Callable[..., ChatResponse] | None = None,
     on_event: Callable[[AgentStep], None] | None = None,
-    anchor: str | None = None,
     history: list[tuple[str, str]] | None = None,
+    system_prompt: str | None = None,
+    tool_message_chars: int | None = None,
     _trace: _TraceWriter | None = None,
 ) -> AgentRunResult:
     """执行一个 Agent 任务。chat_fn 可注入（测试用假模型）；默认走真实 API。
@@ -280,8 +315,9 @@ def _run_agent_task(
     （配对结构不动）；0 关闭压缩。与 token_budget 分工：预算按累计用量在
     下一轮前拦截（熔断），压缩降低每轮 prompt 的线性增长（省算）。
 
-    anchor（M26）：任务锚定论文 id——约束注入系统提示，配合执行器侧的
-    工具作用域（executor 锚定时隐藏并拒绝检索/入库/方向推荐），把"专注
+    anchor（M26）：单一事实来源是 executor（ToolExecutor 构造时经 PaperScope
+    解析并校验过），循环层只读取不重复传入——锚定约束注入系统提示，配合
+    执行器侧的工具作用域（锚定时隐藏并拒绝检索/入库/方向推荐），把"专注
     本论文"从 prompt 建议升级为代码强制。锚定信息来自任务发起方（详情页
     续做按钮 / API 显式传入），不靠模型自己记住上一轮。
     """
@@ -291,18 +327,16 @@ def _run_agent_task(
     keep_steps = cfg_keep if keep_steps is None else keep_steps
 
     allowed = getattr(executor, "allowed_paper_ids", None)
-    if anchor and isinstance(executor, ToolExecutor) and allowed != (anchor.strip(),):
-        raise ValueError("循环层 anchor 必须与执行器的实际论文作用域一致")
-    if isinstance(executor, ToolExecutor):
-        anchor = executor.anchor
+    anchor = getattr(executor, "anchor", None)
     trace = _trace
     if chat_fn is None:
         def chat_fn(messages, *, tools):
             return llm.chat_with_tools(messages, tools=tools, cfg=cfg)
 
     specs = executor.specs_for()
-    system_prompt = SYSTEM_PROMPT
-    if allowed is not None:
+    default_prompt = system_prompt is None
+    system_prompt = SYSTEM_PROMPT if default_prompt else system_prompt
+    if default_prompt and allowed is not None:
         system_prompt += (
             f"\n\n任务论文范围：{', '.join(allowed)}。所有问答、比较、方案读取与代码操作"
             "只允许使用这些论文；省略论文参数也不会扩大范围。不要尝试越界。"
@@ -314,7 +348,7 @@ def _run_agent_task(
             "不要尝试检索或入库新论文、不要更换研究对象，专注完成锚定任务本身。"
         )
     def scoped_answer(answer: str) -> str:
-        if allowed is None:
+        if allowed is None or not default_prompt:
             return answer
         return f"本次统计与结论范围：所选 {len(allowed)} 篇论文（{', '.join(allowed)}）。\n\n" + answer
     messages: list[dict] = [{"role": "system", "content": system_prompt}]
@@ -402,6 +436,8 @@ def _run_agent_task(
                 trace.step(step, retried)
             if on_event:
                 on_event(step)
+            if result.ok and result.meta.get("end_turn"):
+                return AgentRunResult(answer="", steps=steps, usage=usage_total, stopped_reason="final")
             payload = {"status": result.status, "data": result.data, "error": result.error}
             if nth == _RepeatGuard.WARN_AT:
                 payload["warning"] = (
@@ -411,8 +447,11 @@ def _run_agent_task(
             elif tool_nth >= _RepeatGuard.WARN_TOOL_AT:
                 payload["warning"] = guard.tool_warning(tc.name, tool_nth)
             # 对比包含多篇论文，统一 4k 头部截断会丢掉第二篇及其后的整篇证据。
-            # 执行器已限制篇数/块数/块长；对比结果使用独立的有界预算。
-            messages.append(tool_message(tc.id, payload, max_chars=100_000 if tc.name == "compare_papers" else 4000))
+            # 执行器已限制篇数/块数/块长；对比结果使用独立的随剩余上下文
+            # 自适应的有界预算（见 _compare_message_budget）。
+            budget = tool_message_chars or (_compare_message_budget(cfg, _last_prompt_tokens())
+                      if tc.name == "compare_papers" else 4000)
+            messages.append(tool_message(tc.id, payload, max_chars=budget))
             tool_spans.append(len(messages) - 1)
         step_spans.append(tool_spans)
         stubbed_steps = _compact_context(messages, step_spans, keep_steps, stubbed_steps)
@@ -446,12 +485,17 @@ def _observation(data) -> dict | None:
 
 def run_agent_task(task: str, *, executor: ToolExecutor, cfg=None, max_steps=None,
                    token_budget=None, keep_steps=None, chat_fn=None, on_event=None,
-                   trace_path=None, anchor=None, acceptance=None, on_call=None, history=None) -> AgentRunResult:
-    """Execute, account all nested provider calls, then independently verify outcomes."""
+                   trace_path=None, acceptance=None, on_call=None, history=None) -> AgentRunResult:
+    """Execute, account all nested provider calls, then independently verify outcomes.
+
+    anchor 不再作为独立参数：executor 是锚定与论文作用域的单一事实来源，
+    轨迹与系统提示均从 executor 读取。
+    """
     checks = validate_contract(acceptance)
     before = library_snapshot(executor)
     trace = _TraceWriter(Path(trace_path), task, cfg,
-                         allowed_paper_ids=getattr(executor, 'allowed_paper_ids', None), anchor=anchor) if trace_path else None
+                         allowed_paper_ids=getattr(executor, 'allowed_paper_ids', None),
+                         anchor=getattr(executor, 'anchor', None)) if trace_path else None
     if trace:
         trace._emit({'type': 'acceptance', 'checks': checks})
     def record(call):
@@ -463,9 +507,9 @@ def run_agent_task(task: str, *, executor: ToolExecutor, cfg=None, max_steps=Non
     started = time.perf_counter()
     try:
         with task_observation(ledger, cfg):
-            result = _run_agent_task(task, executor=executor, cfg=cfg, max_steps=max_steps,
+            result = run_tool_loop(task, executor=executor, cfg=cfg, max_steps=max_steps,
                                      token_budget=token_budget, keep_steps=keep_steps, chat_fn=chat_fn,
-                                     on_event=on_event, anchor=anchor, history=history, _trace=trace)
+                                     on_event=on_event, history=history, _trace=trace)
         result.telemetry = ledger.summary()
         result.usage = {k: result.telemetry[k] for k in ('prompt', 'completion')}
         result.verification = verify_outcome(result, before=before, after=library_snapshot(executor), checks=checks)

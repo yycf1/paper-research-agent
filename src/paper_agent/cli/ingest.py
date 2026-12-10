@@ -1,8 +1,12 @@
-"""文献生命周期命令：search / download / add / parse / analyze / index。"""
+"""文献生命周期命令：search / download / add / parse / analyze / index。
+
+单篇状态转移规则统一在 services/lifecycle（此前本文件持有第三份规则副本，
+min_chars 守卫与修复路径以字面量形式漂移）；命令只做「解析参数 → 筛目标 →
+调阶段函数 → 渲染结果」，批处理策略（目标筛选、错误粒度、token 汇总）留在本层。
+"""
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
 import typer
@@ -13,9 +17,7 @@ from paper_agent.cli.core import (
     OK,
     WARN,
     _data_dir,
-    _knowledge_dir,
     _library,
-    _papers_dir,
     _parsed_dir,
     _print_papers,
     _resolve,
@@ -23,26 +25,10 @@ from paper_agent.cli.core import (
     console,
 )
 from paper_agent.config import load_config
-from paper_agent.download import DownloadError, download_pdf, safe_dirname
-from paper_agent.extraction.experiment_flow import extract_experiment
-from paper_agent.extraction.report import EmptyReportError, generate_report
+from paper_agent.download import safe_dirname
 from paper_agent.llm import chat
-from paper_agent.parsing import extract_markdown, readable_chars
-from paper_agent.rag.embedder import embed
-from paper_agent.rag.splitter import chunk_abstract, split_markdown
-from paper_agent.rag.vectorstore import VectorStore
+from paper_agent.services import lifecycle
 from paper_agent.services.search import ingest_papers, search_sources
-from paper_agent.services.versions import (
-    EXPERIMENT_CONTRACT,
-    REPORT_CONTRACT,
-    artifact_current,
-    file_digest,
-    index_current,
-    index_metadata,
-    knowledge_current,
-    parser_contract,
-    save_artifact,
-)
 
 
 @app.command()
@@ -203,9 +189,11 @@ def download(
     all: bool = typer.Option(False, "--all", help="下载所有 discovered 状态的论文"),
     limit: int = typer.Option(10, "--limit", "-l", min=1, help="--all 模式的下载上限"),
 ) -> None:
-    """下载论文 PDF（开放获取）；失败标记 download_failed，不中断其余下载。"""
+    """下载论文 PDF（开放获取）；失败标记 download_failed，不中断其余下载。
+
+    已有原文的论文跳过（失败重试除外；要换源重下请先删除条目再重新入库）。
+    """
     cfg = load_config()
-    proxy = cfg.get("proxy", "") or ""
     lib = _library(cfg)
     try:
         if all:
@@ -222,16 +210,15 @@ def download(
 
         ok = fail = 0
         for rec in targets:
-            p = rec.paper
-            try:
-                path = download_pdf(p, _papers_dir(cfg), proxy=proxy)
-                lib.set_status(p.source_id, "downloaded", error=None, pdf_path=str(path))
-                size_kb = path.stat().st_size / 1024
-                console.print(f"{OK} [dim]{p.source_id}[/dim] {p.title[:40]}…（{size_kb:.0f} KB）")
+            sid, p = rec.paper.source_id, rec.paper
+            result = lifecycle.stage_download(sid, cfg, lib)
+            if result.status == "ok":
+                console.print(f"{OK} [dim]{sid}[/dim] {p.title[:40]}…（{result.detail}）")
                 ok += 1
-            except DownloadError as exc:
-                lib.set_status(p.source_id, "download_failed", error=str(exc)[:500])
-                console.print(f"{FAIL} [dim]{p.source_id}[/dim] {p.title[:40]}…：{str(exc)[:120]}")
+            elif result.status == "skipped":
+                console.print(f"{WARN} [dim]{sid}[/dim] {p.title[:40]}…：{result.detail}")
+            else:
+                console.print(f"{FAIL} [dim]{sid}[/dim] {p.title[:40]}…：{result.detail[:120]}")
                 fail += 1
         console.print(f"\n下载完成：{ok} 成功，{fail} 失败（失败项可用同样命令重试）")
     finally:
@@ -299,46 +286,33 @@ def tag(
 @app.command()
 def parse(
     ids: list[str] = typer.Argument(None, help="论文 id 片段；缺省配合 --all"),
-    all: bool = typer.Option(False, "--all", help="解析所有 downloaded 状态论文"),
+    all: bool = typer.Option(False, "--all", help="解析全部可解析论文（过期产物自动重解析）"),
 ) -> None:
     """PDF/DOCX → 分节 Markdown（缓存于 data/parsed/{id}/full_text.md）。"""
     cfg = load_config()
     lib = _library(cfg)
     try:
-        targets = _resolve(lib, ids or []) if ids else [r for r in lib.list(status="downloaded")]
-        if not all and not ids:
-            targets = [r for r in lib.list(status="downloaded")]
+        if ids:
+            targets = _resolve(lib, ids)
+        elif all:
+            # 全生命周期扫描：解析产物过期的 parsed/analyzed/indexed 也会自动重解析
+            targets = (lib.list(status="downloaded") + lib.list(status="parsed")
+                       + lib.list(status="analyzed") + lib.list(status="indexed"))
+        else:
+            targets = lib.list(status="downloaded")
         if not targets:
             console.print("没有待解析的论文（downloaded 状态）。")
             return
         ok = fail = 0
         for rec in targets:
             sid, p = rec.paper.source_id, rec.paper
-            if not rec.pdf_path or not Path(rec.pdf_path).exists():
-                console.print(f"{FAIL} [dim]{sid}[/dim] {p.title[:36]}…：原文文件缺失")
+            result = lifecycle.stage_parse(sid, cfg, lib)
+            if result.status == "ok":
+                console.print(f"{OK} [dim]{sid}[/dim] {p.title[:36]}…（{result.detail}）")
+                ok += 1
+            elif result.status == "failed":
+                console.print(f"{FAIL} [dim]{sid}[/dim] {p.title[:36]}…：{result.detail}")
                 fail += 1
-                continue
-            try:
-                md = extract_markdown(rec.pdf_path)
-            except Exception as exc:
-                lib.set_status(sid, "downloaded", error=f"解析失败：{exc}"[:500])
-                console.print(f"{FAIL} [dim]{sid}[/dim] {p.title[:36]}…：解析失败 {exc}")
-                fail += 1
-                continue
-            # 空结果守卫仅针对 PDF（扫描版常见）；DOCX 无 OCR 问题，短文档也放行
-            min_chars = 30 if rec.pdf_path.lower().endswith(".docx") else 200
-            if readable_chars(md) < min_chars:
-                lib.set_status(sid, "downloaded", error="解析结果近乎为空（可能是扫描版 PDF）")
-                console.print(f"{FAIL} [dim]{sid}[/dim] {p.title[:36]}…：解析结果近乎为空")
-                fail += 1
-                continue
-            out = _parsed_dir(cfg) / safe_dirname(sid) / "full_text.md"
-            out.parent.mkdir(parents=True, exist_ok=True)
-            save_artifact(out, md, file_digest(Path(rec.pdf_path)), cfg, parser_contract())
-            sections = md.count("\n## ")
-            lib.set_status(sid, "parsed", error=None)
-            console.print(f"{OK} [dim]{sid}[/dim] {p.title[:36]}…（{len(md)} 字符，{sections} 节）")
-            ok += 1
         console.print(f"\n解析完成：{ok} 成功，{fail} 失败")
     finally:
         lib.close()
@@ -347,32 +321,23 @@ def parse(
 @app.command()
 def analyze(
     ids: list[str] = typer.Argument(None, help="论文 id 片段；缺省配合 --all"),
-    all: bool = typer.Option(False, "--all", help="分析所有 parsed 状态论文"),
+    all: bool = typer.Option(False, "--all", help="分析所有 parsed 状态论文（含修复扫描）"),
 ) -> None:
     """LLM 知识提取：生成 experiment.json + report.md（状态 analyzed）。
 
-    需要 LLM API Key（.env）。仅 downloaded 未解析的论文会自动先解析。
-    --all 额外扫描 analyzed/indexed 中报告缺失或为空的论文（M11 前空回复
-    会写空报告），只重新生成报告、不重复提取实验知识。
+    需要 LLM API Key（.env）。downloaded 未解析的论文会自动先解析；
+    analyzed/indexed 中报告缺失或为空的论文（M11 前空回复会写空报告）只重新
+    生成报告、不重复提取实验知识，状态不降级——修复/复用规则统一在
+    lifecycle.stage_analyze。
     """
     cfg = load_config()
     lib = _library(cfg)
     try:
-        repair_ids: set[str] = set()
         if ids:
             targets = _resolve(lib, ids)
         elif all:
-            targets = lib.list(status="parsed")
-            for rec in lib.list(status="analyzed") + lib.list(status="indexed"):
-                rp = _knowledge_dir(cfg) / safe_dirname(rec.paper.source_id) / "report.md"
-                md = _parsed_dir(cfg) / safe_dirname(rec.paper.source_id) / "full_text.md"
-                markdown = md.read_text(encoding="utf-8") if md.exists() else ""
-                if markdown and not artifact_current(rp.parent / "experiment.json", markdown, cfg, EXPERIMENT_CONTRACT):
-                    lib.set_status(rec.paper.source_id, "parsed", error="知识版本过期或未登记")
-                    targets.append(lib.get(rec.paper.source_id))
-                elif not rp.exists() or len(rp.read_text(encoding="utf-8").strip()) < 30 or (markdown and not artifact_current(rp, markdown, cfg, REPORT_CONTRACT)):
-                    targets.append(rec)
-                    repair_ids.add(rec.paper.source_id)
+            targets = (lib.list(status="parsed") + lib.list(status="analyzed")
+                       + lib.list(status="indexed"))
         else:
             targets = []
         if not targets:
@@ -382,76 +347,29 @@ def analyze(
         total_tokens = 0
         for rec in targets:
             sid, p = rec.paper.source_id, rec.paper
-            parsed_path = _parsed_dir(cfg) / safe_dirname(sid) / "full_text.md"
-            if not parsed_path.exists():
-                console.print(f"{WARN} [dim]{sid}[/dim] 未解析，自动补跑 parse…")
-                if rec.status != "downloaded" or not rec.pdf_path:
-                    console.print(f"{FAIL} [dim]{sid}[/dim] 无法解析（无原文），跳过")
+            if rec.status == "downloaded":
+                console.print(f"⏳ [dim]{sid}[/dim] {p.title[:36]}… 未解析，自动补跑 parse…")
+                result = lifecycle.stage_parse(sid, cfg, lib)
+                if result.status != "ok":
+                    console.print(f"{FAIL} [dim]{sid}[/dim] {p.title[:36]}…：自动解析失败，{result.detail}")
                     fail += 1
                     continue
-                try:
-                    md = extract_markdown(rec.pdf_path)
-                    parsed_path.parent.mkdir(parents=True, exist_ok=True)
-                    save_artifact(parsed_path, md, file_digest(Path(rec.pdf_path)), cfg, parser_contract())
-                    lib.set_status(sid, "parsed")
-                except Exception as exc:
-                    console.print(f"{FAIL} [dim]{sid}[/dim] 自动解析失败：{exc}")
-                    fail += 1
-                    continue
-            out_dir = _knowledge_dir(cfg) / safe_dirname(sid)
+            console.print(f"⏳ [dim]{sid}[/dim] {p.title[:36]}… 提取实验知识与精读报告…")
             try:
-                markdown = parsed_path.read_text(encoding="utf-8")
-                experiment = None
-                if sid in repair_ids:
-                    exp_path = out_dir / "experiment.json"
-                    if artifact_current(exp_path, markdown, cfg, EXPERIMENT_CONTRACT):
-                        try:
-                            loaded = json.loads(exp_path.read_text(encoding="utf-8"))
-                            if isinstance(loaded, dict) and loaded.get("token_usage"):
-                                experiment = loaded
-                        except ValueError:
-                            experiment = None
-                if experiment is not None:
-                    console.print(f"⏳ [dim]{sid}[/dim] {p.title[:36]}… 报告缺失，仅重生成精读报告…")
-                    report, report_usage = generate_report(markdown, chat_fn=chat)
-                    tokens = report_usage["prompt"] + report_usage["completion"]
-                    repaired += 1
-                else:
-                    console.print(f"⏳ [dim]{sid}[/dim] {p.title[:36]}… 提取实验知识…")
-                    experiment = extract_experiment(markdown, chat_fn=chat)
-                    console.print(f"⏳ [dim]{sid}[/dim] {p.title[:36]}… 生成精读报告…")
-                    report, report_usage = generate_report(markdown, chat_fn=chat)
-                    tokens = (
-                        experiment["token_usage"]["prompt"] + experiment["token_usage"]["completion"]
-                        + report_usage["prompt"] + report_usage["completion"]
-                    )
-                total_tokens += tokens
-            except EmptyReportError as exc:  # 单篇失败：状态保持 parsed，不中断其余论文
-                lib.set_status(sid, "parsed", error=f"分析失败：{exc}"[:500])
-                console.print(f"{FAIL} [dim]{sid}[/dim] {p.title[:36]}…：{exc}")
-                fail += 1
-                continue
+                result = lifecycle.stage_analyze(sid, cfg, lib, chat_fn=chat)
             except RuntimeError as exc:  # 缺 Key 等配置问题，直接中断
                 console.print(f"{FAIL} {exc}")
                 raise typer.Exit(code=1) from exc
-            except Exception as exc:
-                lib.set_status(sid, "parsed", error=f"分析失败：{exc}"[:500])
-                console.print(f"{FAIL} [dim]{sid}[/dim] {p.title[:36]}…：{str(exc)[:160]}")
+            if result.status == "failed":
+                console.print(f"{FAIL} [dim]{sid}[/dim] {p.title[:36]}…：{result.detail[:160]}")
                 fail += 1
                 continue
-            out_dir.mkdir(parents=True, exist_ok=True)
-            save_artifact(out_dir / "experiment.json", json.dumps(experiment, ensure_ascii=False, indent=2),
-                          markdown, cfg, EXPERIMENT_CONTRACT)
-            save_artifact(out_dir / "report.md", report, markdown, cfg, REPORT_CONTRACT)
-            # 修复目标保留原状态（indexed 不降级，否则重试扫描又看不见）
-            lib.set_status(sid, rec.status if sid in repair_ids else "analyzed", error=None)
-            low_conf = sum(1 for v in (experiment.get("confidence") or {}).values() if v == "low")
-            console.print(
-                f"{OK} [dim]{sid}[/dim] {p.title[:36]}…（~{tokens} tokens"
-                + (f"，{low_conf} 个低置信字段" if low_conf else "")
-                + "）"
-            )
             ok += 1
+            total_tokens += result.tokens
+            if result.repaired:
+                repaired += 1
+            extra_conf = f"，{result.low_confidence} 个低置信字段" if result.low_confidence else ""
+            console.print(f"{OK} [dim]{sid}[/dim] {p.title[:36]}…（~{result.tokens} tokens{extra_conf}）")
         extra = f"，其中 {repaired} 篇仅补报告" if repaired else ""
         console.print(
             f"\n分析完成：{ok} 成功，{fail} 失败，共用约 {total_tokens} tokens{extra}"
@@ -533,7 +451,7 @@ def index(
         if not targets:
             console.print("没有可索引的论文（需先 parse，或论文带摘要）。")
             return
-        store = VectorStore(_data_dir(cfg) / "db")
+        store = lifecycle.VectorStore(_data_dir(cfg) / "db")
         ok = skip = 0
         for rec in targets:
             sid, p = rec.paper.source_id, rec.paper
@@ -545,40 +463,17 @@ def index(
             else:
                 console.print(f"{WARN} [dim]{sid}[/dim] {p.title[:36]}…：无全文也无摘要，跳过")
                 continue
-            if mode == "fulltext":
-                markdown = parsed_path.read_text(encoding="utf-8")
-                if rec.status in {"analyzed", "indexed"} and not knowledge_current(_knowledge_dir(cfg) / safe_dirname(sid), markdown, cfg):
-                    lib.set_status(sid, "parsed", error="知识版本过期或未登记")
-                    rec = lib.get(sid)
-                chunks = split_markdown(markdown, sid, p.title)
-            else:
-                markdown = p.abstract
-                chunks = chunk_abstract(sid, p.title, p.abstract)
-            if not chunks:
-                if rec.status == "indexed":
-                    lib.set_status(sid, "analyzed", error="分块为空，索引不可用")
-                console.print(f"{FAIL} [dim]{sid}[/dim] {p.title[:36]}…：分块结果为空")
-                continue
-            metas = index_metadata(markdown, chunks, cfg, mode)
-            if index_current(store, sid, metas) and not force:
-                if mode == "fulltext" and rec.status == "analyzed":
-                    lib.set_status(sid, "indexed", error=None)
+            result = lifecycle.stage_index(sid, cfg, lib, store=store, mode=mode, force=force)
+            if result.status == "skipped":
                 skip += 1
                 continue
-            try:
-                vectors = embed([c.text for c in chunks], cfg=cfg)
-                store.upsert_paper_chunks(sid, [c.text for c in chunks], metas, vectors)
-            except Exception as exc:
-                lib.set_status(sid, "analyzed" if rec.status == "indexed" else rec.status, error=f"索引失败：{exc}"[:500])
-                console.print(f"{FAIL} {exc}")
-                raise typer.Exit(code=1) from exc
-            # 仅对 analyzed 推进状态；parsed（分析失败/未跑）保持原状
-            if mode == "fulltext" and rec.status == "analyzed":
-                lib.set_status(sid, "indexed", error=None)
-            console.print(
-                f"{OK} [dim]{sid}[/dim] {p.title[:36]}…（{len(chunks)} 块，{'全文' if mode == 'fulltext' else '仅摘要'}）"
-            )
+            if result.status == "failed":
+                console.print(f"{FAIL} [dim]{sid}[/dim] {p.title[:36]}…：{result.detail}")
+                continue  # 单篇失败不中断其余（索引失败已降级/留痕在 lifecycle 落账）
             ok += 1
+            console.print(
+                f"{OK} [dim]{sid}[/dim] {p.title[:36]}…（{result.chunks} 块，{'全文' if mode == 'fulltext' else '仅摘要'}）"
+            )
         extra = f"，{skip} 篇已索引自动跳过（--force 重建）" if skip else ""
         console.print(f"\n索引完成：{ok} 篇入库，向量库共 {store.count()} 块{extra}")
     finally:

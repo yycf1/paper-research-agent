@@ -1,4 +1,4 @@
-"""Unified conversation regressions: persistence, scope and explicit side effects."""
+﻿"""Unified conversation regressions: persistence, scope and explicit side effects."""
 from types import SimpleNamespace
 
 import pytest
@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 from paper_agent.chatstore import ChatStore
 from paper_agent.library import Library
 from paper_agent.models import Paper
-from paper_agent.server import routes as rt
+from paper_agent.server import deps
 from paper_agent.server.app import create_app
 from paper_agent.services.assistant import AssistantReply
 
@@ -15,8 +15,8 @@ from paper_agent.services.assistant import AssistantReply
 @pytest.fixture
 def context(monkeypatch, tmp_path):
     cfg = {"data_dir": str(tmp_path / "data"), "sources": {}}
-    monkeypatch.setattr(rt, "load_config", lambda: cfg)
-    monkeypatch.setattr(rt, "_retriever", lambda: None)
+    monkeypatch.setattr(deps, "load_config", lambda: cfg)
+    monkeypatch.setattr(deps, "retriever", lambda: None)
     lib = Library(tmp_path / "data" / "library.db")
     for n in range(1, 4):
         lib.upsert_paper(Paper(source="local", source_id=f"local:P{n}", title=f"Original study {n}"))
@@ -26,7 +26,7 @@ def context(monkeypatch, tmp_path):
         seen.append(kw)
         return AssistantReply("qa", "Original answer [1]", sources=[{"paper_id": "local:P1", "n": [1]}],
                               telemetry={"call_count": 2}, answer_status="generated")
-    monkeypatch.setattr(rt, "handle_message", handle)
+    monkeypatch.setattr(deps, "handle_message", handle)
     return TestClient(create_app()), seen, tmp_path / "data" / "library.db"
 
 
@@ -74,12 +74,17 @@ def test_compare_persists_then_becomes_followup_context(context, monkeypatch):
     calls = []
     result = {"papers": [{"paper_id": "local:P1", "title": "Study A", "field_evidence": {
         "fields": {"datasets": [{"normalized_value": "Original-A"}]}}}], "note": "fixture"}
-    monkeypatch.setattr(rt, "api_compare", lambda req, lib: calls.append(req) or result)
+
+    def fake_run_compare(topic, paper_ids, *, lib, retriever, cfg):
+        calls.append(paper_ids)
+        return result
+
+    monkeypatch.setattr(deps, "run_compare", fake_run_compare)
     r = client.post("/api/chat", json={"message": "compare data", "action": "compare", "paper_ids": ["P1", "P2"]})
     assert r.status_code == 200
     sid = r.json()["session_id"]
     assert r.json()["comparison"] == result
-    assert seen == [] and calls[0].paper_ids == ["local:P1", "local:P2"]
+    assert seen == [] and calls[0] == ["local:P1", "local:P2"]
     saved = client.get(f"/api/sessions/{sid}/messages").json()["messages"]
     assert saved[1]["details"]["comparison"] == result
     client.post("/api/chat", json={"message": "what about the first?", "session_id": sid})
@@ -96,12 +101,13 @@ def test_compare_requires_two_distinct_explicit_papers(context, ids):
 
 
 def test_agent_is_explicit_linked_scoped_and_followup_reads_finished_result(context, monkeypatch):
+    from paper_agent.server import agent_jobs
     client, seen, _ = context
     submissions = []
     def submit(task, **kw):
         submissions.append((task, kw))
         return SimpleNamespace(to_dict=lambda **_: {"id": kw["task_id"], "task": task, "status": "done"})
-    monkeypatch.setattr(rt.agent_jobs.registry, "submit", submit)
+    monkeypatch.setattr(agent_jobs.registry, "submit", submit)
     sid = client.post("/api/chat", json={"message": "save them", "paper_ids": ["P1", "P2"]}).json()["session_id"]
     assert submissions == []  # ordinary messages never invoke the Agent
     assert client.post("/api/chat", json={"message": "execute", "action": "execute"}).status_code == 422
@@ -113,7 +119,8 @@ def test_agent_is_explicit_linked_scoped_and_followup_reads_finished_result(cont
     assert submissions[0][1]["history"] == [("save them", "Original answer [1]")]
     messages = client.get(f"/api/sessions/{sid}/messages").json()["messages"]
     assert messages[-1]["details"]["task_id"] == tid
-    monkeypatch.setattr(rt, "api_agent_task", lambda id: {"answer": "Finished original method result [1]"})
+    monkeypatch.setattr(agent_jobs, "task_view",
+                        lambda task_id, with_steps=True: {"answer": "Finished original method result [1]"})
     client.post("/api/chat", json={"message": "explain that result", "session_id": sid})
     assert seen[-1]["history"][-1] == ("read methods", "Finished original method result [1]")
 
@@ -122,8 +129,8 @@ def test_failed_compare_does_not_leave_a_dangling_user_message(context, monkeypa
     from fastapi import HTTPException
     client, _, _ = context
     sid = client.post("/api/chat", json={"message": "initial"}).json()["session_id"]
-    def fail(*a): raise HTTPException(503, "fixture failure")
-    monkeypatch.setattr(rt, "api_compare", fail)
+    def fail(*a, **k): raise HTTPException(503, "fixture failure")
+    monkeypatch.setattr(deps, "run_compare", fail)
     assert client.post("/api/chat", json={"message": "compare", "action": "compare", "paper_ids": ["P1", "P2"], "session_id": sid}).status_code == 503
     saved = client.get(f"/api/sessions/{sid}/messages").json()
     assert len(saved["messages"]) == 2 and saved["paper_ids"] is None

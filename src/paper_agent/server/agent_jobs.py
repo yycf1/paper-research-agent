@@ -12,10 +12,12 @@ Event 放行或拒绝。
 
 from __future__ import annotations
 
+import json
 import threading
 import time
 import uuid
 from dataclasses import asdict, dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import Callable
 
@@ -145,6 +147,11 @@ class _Registry:
         handle.event.set()
         return True
 
+    def remove(self, task_id: str) -> bool:
+        """从任务表移除条目（仅限已结束的任务，调用方负责拒绝 running）。"""
+        with self._lock:
+            return self._tasks.pop(task_id, None) is not None
+
     def get(self, task_id: str) -> AgentTaskState | None:
         with self._lock:
             handle = self._tasks.get(task_id)
@@ -200,7 +207,6 @@ class _Registry:
                     chat_fn=chat_fn,
                     on_event=_on_event,
                     trace_path=trace_path,
-                    anchor=anchor or None,
                     acceptance=state.acceptance,
                     on_call=_on_call,
                 )
@@ -226,3 +232,152 @@ class _Registry:
 
 
 registry = _Registry()
+
+
+def submit_web(task: str, *, cfg: dict, **kwargs) -> AgentTaskState:
+    task_id = uuid.uuid4().hex[:12]
+    trace = paths.data_dir(cfg) / "traces" / "web" / f"{datetime.now():%Y%m%d-%H%M%S}-{task_id}.jsonl"
+    return registry.submit(task, cfg=cfg, task_id=task_id, trace_path=trace, **kwargs)
+
+
+# ---------------------------------------------------------------------------
+# 任务视图：内存注册表 + 磁盘轨迹回读的统一入口
+# ---------------------------------------------------------------------------
+
+
+def trace_task_id(stem: str) -> str:
+    """轨迹文件名 → 任务 id：新命名 `时间戳-id.jsonl` 取末段，旧文件用整个 stem。"""
+    parts = stem.split("-")
+    return parts[-1] if len(parts) >= 3 else stem
+
+
+def history_task(path: Path, *, with_steps: bool) -> dict | None:
+    """解析一条 web 轨迹为任务视图；无有效记录的空文件返回 None。"""
+    task_text = ""
+    anchor = ""
+    allowed_paper_ids = None
+    steps: list[dict] = []
+    final_rec: dict | None = None
+    calls: list[dict] = []
+    try:
+        with path.open(encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    rec = json.loads(line)
+                except ValueError:
+                    continue
+                kind = rec.get("type")
+                if kind == "task":
+                    task_text = rec.get("task", "")
+                    anchor = rec.get("anchor", "")
+                    allowed_paper_ids = rec.get("allowed_paper_ids")
+                elif kind == "step":
+                    steps.append(
+                        {k: rec.get(k) for k in ("step", "tool", "arguments", "status", "detail", "duration_ms", "comparison", "observation")}
+                    )
+                elif kind == "final":
+                    final_rec = rec
+                elif kind == "call":
+                    calls.append({k: v for k, v in rec.items() if k != 'type'})
+    except OSError:
+        return None
+    if not task_text and not steps and final_rec is None:
+        return None
+    answer = usage = stopped = ""
+    status = "done"
+    error = ""
+    if final_rec:
+        answer = final_rec.get("answer", "")
+        usage = final_rec.get("usage", {"prompt": 0, "completion": 0})
+        stopped = final_rec.get("stopped_reason", "")
+        if stopped == "error":
+            status, error = "error", answer
+    else:
+        # 逐步追加写的设计：缺 final 记录即进程中断，如实标注而不是伪装完成
+        status, stopped, error = "error", "error", "轨迹缺少最终记录（服务中断）"
+    from paper_agent.observability import CallLedger
+    ledger = CallLedger()
+    ledger.calls = calls
+    telemetry = (final_rec or {}).get('telemetry') or (ledger.summary() if calls else {})
+    if not final_rec:
+        usage = {k: telemetry.get(k, 0) for k in ('prompt', 'completion')}
+    out = {
+        "id": trace_task_id(path.stem),
+        "task": task_text,
+        "anchor": anchor,
+        "allowed_paper_ids": allowed_paper_ids,
+        "status": status,
+        "step_count": len(steps),
+        "answer": answer,
+        "stopped_reason": stopped,
+        "usage": usage,
+        "error": error,
+        "pending_confirm": None,
+        "ts": path.stat().st_mtime,
+        "verification": (final_rec or {}).get("verification", {"status": "unverified", "checks": [], "note": "旧记录未包含目标验收结果"}),
+        "telemetry": telemetry,
+        "duration_ms": (final_rec or {}).get("duration_ms", 0),
+    }
+    if with_steps:
+        out["steps"] = steps
+    return out
+
+
+def trace_path_for(task_id: str) -> Path | None:
+    """按任务 id 定位磁盘轨迹文件；找不到返回 None。"""
+    from paper_agent.server import deps  # 局部导入避免与 deps 的服务导入成环
+
+    trace_dir = paths.data_dir(deps.load_config()) / "traces" / "web"
+    if not trace_dir.is_dir():
+        return None
+    for p in trace_dir.glob("*.jsonl"):
+        if trace_task_id(p.stem) == task_id:
+            return p
+    return None
+
+
+def delete_task(task_id: str) -> dict:
+    """删除一条任务记录：移出内存表 + 删除磁盘轨迹。
+
+    running / waiting_confirm 的任务不允许删（调用方在路由层先行拒绝）。
+    返回 {removed: bool, trace_removed: bool}。
+    """
+    removed = registry.remove(task_id)
+    trace = trace_path_for(task_id)
+    trace_removed = False
+    if trace is not None:
+        try:
+            trace.unlink()
+            trace_removed = True
+        except OSError:
+            trace_removed = False
+    return {"removed": removed, "trace_removed": trace_removed}
+
+
+def task_view(task_id: str, *, with_steps: bool = True) -> dict | None:
+    """按 id 取任务视图：优先内存注册表（live），否则回读磁盘轨迹。
+
+    会话历史回填（对话中引用已结束的执行任务）与 /agent/tasks/{id} 端点
+    共用这一入口；不存在返回 None，由调用方决定 404 语义。
+    """
+    state = registry.get(task_id)
+    if state is not None:
+        d = state.to_dict(with_steps=with_steps)
+        d["live"] = True
+        d["ts"] = state.started_at
+        return d
+    from paper_agent.server import deps  # 局部导入避免与 deps 的服务导入成环
+
+    cfg = deps.load_config()
+    trace_dir = paths.data_dir(cfg) / "traces" / "web"
+    if trace_dir.is_dir():
+        for p in trace_dir.glob("*.jsonl"):
+            if trace_task_id(p.stem) == task_id:
+                d = history_task(p, with_steps=with_steps)
+                if d is not None:
+                    d["live"] = False
+                    return d
+    return None

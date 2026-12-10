@@ -1,4 +1,4 @@
-"""Acceptance regressions: isolated ledgers/files, no model or public network calls."""
+﻿"""Acceptance regressions: isolated ledgers/files, no model or public network calls."""
 import time
 from dataclasses import replace
 
@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 from paper_agent import paths
 from paper_agent.library import Library
 from paper_agent.models import Paper
-from paper_agent.server import jobs, routes
+from paper_agent.server import deps, jobs
 from paper_agent.server.app import create_app
 from paper_agent.services import library_ops, search
 
@@ -23,7 +23,7 @@ def pdf_bytes():
 @pytest.fixture
 def env(tmp_path, monkeypatch):
     cfg = {"data_dir": str(tmp_path), "retrieval": {"mode": "bm25"}}
-    monkeypatch.setattr(routes, "load_config", lambda: cfg)
+    monkeypatch.setattr(deps, "load_config", lambda: cfg)
     lib = paths.library(cfg)
     client = TestClient(create_app())
     yield cfg, lib, client
@@ -87,7 +87,7 @@ def test_delete_failure_is_visible_recoverable_and_excluded_from_retrieval(env, 
     assert reply.json()["ok"] is False and lib.get(paper.source_id) is None
     assert [h.paper_id for h in Retriever(store, cfg=cfg).retrieve("result")] == ["local:keep"]
     from paper_agent.rag.qa import answer_question
-    monkeypatch.setattr(routes, "answer_question", lambda question, **kwargs: answer_question(
+    monkeypatch.setattr(deps, "answer_question", lambda question, **kwargs: answer_question(
         question, **kwargs, chat_fn=lambda *a, **kw: ("valid result [1]", {})))
     answer = client.post("/api/ask", json={"question": "result"})
     assert answer.status_code == 200
@@ -142,7 +142,7 @@ def test_retry_only_unsuccessful_downloads_and_never_analyzes(env, monkeypatch):
         return target
 
     monkeypatch.setattr(acquisition, "download_pdf", download)
-    monkeypatch.setattr(routes, "process_paper", lambda *_: pytest.fail("analysis must not run"))
+    monkeypatch.setattr(deps, "process_paper", lambda *_: pytest.fail("analysis must not run"))
     initial = wait_job(client, client.post("/api/papers/download", json={"source_ids": ["local:good", "local:retry"]}).json())
     assert [i["status"] for i in initial["result"]["items"]] == ["saved", "failed"]
     assert initial["result"]["items"][1]["failure_kind"] == "access_denied"

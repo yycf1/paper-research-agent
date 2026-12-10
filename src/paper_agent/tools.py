@@ -13,17 +13,14 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Literal
 
 from paper_agent.models import Paper
+from paper_agent import sources as source_registry
+from paper_agent.sources import SOURCE_MODULES  # noqa: F401  兼容旧导入路径（注册表唯一持有方是 sources）
 from paper_agent.sources import SourceUnavailable
-from paper_agent.sources import arxiv as arxiv_src
-from paper_agent.sources import europepmc as epmc_src
-from paper_agent.sources import openalex as oa_src
 
 ToolStatus = Literal["ok", "retryable_error", "degraded", "fatal"]
 
 # 限流特征：数据源错误消息里的状态码/措辞（各源统一为 "HTTP 429: …"）
 _RATE_LIMIT_RE = re.compile(r"429|rate.?limit|too many requests", re.IGNORECASE)
-
-SOURCE_MODULES = {"openalex": oa_src, "europepmc": epmc_src, "arxiv": arxiv_src}
 
 
 @dataclass
@@ -101,7 +98,7 @@ def search_source_tool(
     sort（relevance/citations/newest）、year_to、oa_only；各源按自身能力映射，
     不支持的条件由服务层后过滤兜底（如 arXiv 无引用数据）。
     """
-    if source_name not in SOURCE_MODULES:
+    if source_name not in source_registry.SOURCE_MODULES:
         return ToolResult(tool="search_papers", status="fatal",
                           error=f"未知数据源：{source_name}")
     if max_results < 1 or max_results > 50:
@@ -109,7 +106,7 @@ def search_source_tool(
                           error=f"max_results 越界：{max_results}（1~50）")
 
     def _run() -> list[Paper]:
-        module = SOURCE_MODULES[source_name]
+        module = source_registry.SOURCE_MODULES[source_name]
         if source_name == "openalex":
             return module.search(
                 query, max_results, year_from, proxy=proxy, email=email,

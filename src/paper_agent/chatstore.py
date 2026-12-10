@@ -122,9 +122,10 @@ class ChatStore:
         notes: list[str] | None = None,
         sources: list[dict] | None = None,
         details: dict | None = None,
-    ) -> None:
+        commit: bool = True,
+    ) -> int:
         now = datetime.now(UTC).isoformat(timespec="seconds")
-        self.conn.execute(
+        cur = self.conn.execute(
             "INSERT INTO chat_messages (session_id, role, content, intent, understanding, notes, sources, details, created_at)"
             " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
@@ -138,7 +139,37 @@ class ChatStore:
         self.conn.execute(
             "UPDATE chat_sessions SET updated_at = ? WHERE id = ?", (now, sid)
         )
-        self.conn.commit()
+        if commit:
+            self.conn.commit()
+        return int(cur.lastrowid)
+
+    def append_turn(self, sid: str, question: str, answer: dict, *, details: dict) -> int:
+        with self.conn:
+            updated = self.conn.execute("UPDATE chat_sessions SET paper_ids=? WHERE id=?",
+                                        (json.dumps(details["paper_ids"]), sid))
+            if not updated.rowcount:
+                raise KeyError(sid)
+            self.append_message(sid, role="user", content=question, commit=False,
+                                details={k: details[k] for k in ("paper_ids", "action")})
+            return self.append_message(sid, role="assistant", details=details, commit=False, **answer)
+
+    def complete_comparison(self, sid: str, question_id: int, reply_id: int, text: str,
+                            details: dict, *, sources=None, notes=None) -> bool:
+        with self.conn:
+            updated = self.conn.execute(
+                "UPDATE chat_messages SET content=?, intent='compare', details=?, sources=?, notes=?"
+                " WHERE session_id=? AND id=? AND json_extract(details, '$.needs_papers')=1",
+                (text, json.dumps(details, ensure_ascii=False), json.dumps(sources or [], ensure_ascii=False),
+                 json.dumps(notes or [], ensure_ascii=False), sid, reply_id),
+            )
+            if not updated.rowcount:
+                return False
+            scope = {"action": "compare", "paper_ids": details["paper_ids"]}
+            self.conn.execute("UPDATE chat_messages SET details=? WHERE session_id=? AND id=?",
+                              (json.dumps(scope, ensure_ascii=False), sid, question_id))
+            self.conn.execute("UPDATE chat_sessions SET paper_ids=?, updated_at=? WHERE id=?",
+                              (json.dumps(details["paper_ids"]), datetime.now(UTC).isoformat(timespec="seconds"), sid))
+        return True
 
     def get_messages(self, sid: str) -> list[dict]:
         rows = self.conn.execute(

@@ -12,6 +12,8 @@ from types import SimpleNamespace
 from paper_agent.download import safe_dirname
 from paper_agent.library import Library
 from paper_agent.models import Paper
+from paper_agent.services import lifecycle as lc
+from paper_agent.services import lifecycle as lc
 from paper_agent.services import process as proc
 
 
@@ -42,12 +44,12 @@ def _seed_parsed(tmp_path, sid: str = "openalex:W1") -> Library:
 
 def _patch_llm(monkeypatch, report_fail_first: bool):
     calls = {"report": 0}
-    monkeypatch.setattr(proc, "extract_experiment",
+    monkeypatch.setattr(lc, "extract_experiment",
                         lambda markdown, chat_fn=None: {"research_goal": "g", "method": "m"})
-    monkeypatch.setattr(proc, "split_markdown",
+    monkeypatch.setattr(lc, "split_markdown",
                         lambda md, sid, title: [SimpleNamespace(text="块1", metadata={})])
-    monkeypatch.setattr(proc, "embed", lambda texts, **kw: [[0.0, 0.0] for _ in texts])
-    monkeypatch.setattr(proc, "VectorStore", _FakeStore)
+    monkeypatch.setattr(lc, "embed", lambda texts, **kw: [[0.0, 0.0] for _ in texts])
+    monkeypatch.setattr(lc, "VectorStore", _FakeStore)
 
     def fake_report(markdown, chat_fn=None):
         calls["report"] += 1
@@ -55,7 +57,7 @@ def _patch_llm(monkeypatch, report_fail_first: bool):
             raise RuntimeError("LLM 超时")
         return "# 精读报告\n...", {"prompt": 10, "completion": 5}
 
-    monkeypatch.setattr(proc, "generate_report", fake_report)
+    monkeypatch.setattr(lc, "generate_report", fake_report)
     return calls
 
 
@@ -130,7 +132,7 @@ def test_no_pdf_fails_download(monkeypatch, tmp_path):
     from paper_agent.download import DownloadError
     def no_candidates(*args, **kwargs):
         raise DownloadError("没有全文候选，当前仅摘要，可上传全文", code="no_link")
-    monkeypatch.setattr(proc, "download_pdf", no_candidates)
+    monkeypatch.setattr(lc, "download_pdf", no_candidates)
     try:
         out = proc.process_paper("openalex:W9", {"data_dir": str(tmp_path / "data")}, lib)
         assert out["final_status"] == "discovered"
@@ -148,7 +150,7 @@ def test_download_failed_status_retries(monkeypatch, tmp_path):
     def fake_download(paper, papers_dir, proxy=""):
         raise RuntimeError("HTTP 403")
 
-    monkeypatch.setattr(proc, "download_pdf", fake_download)
+    monkeypatch.setattr(lc, "download_pdf", fake_download)
     lib = Library(tmp_path / "data" / "library.db")
     lib.upsert_paper(Paper(source="openalex", source_id="openalex:W8", title="Retry Me",
                            pdf_urls=["http://x/a.pdf"]))

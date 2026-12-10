@@ -10,6 +10,7 @@ from paper_agent.extraction.experiment_flow import extract_experiment
 from paper_agent.extraction.report import generate_report
 from paper_agent.graph import pipeline
 from paper_agent.library import Library
+from paper_agent.services import lifecycle
 from paper_agent.models import Paper
 from paper_agent.parsing import readable_chars
 from paper_agent.parsing.pdf import extract_markdown
@@ -135,11 +136,11 @@ def test_raw_file_changes_invalidate_parsed_version(tmp_path, monkeypatch):
     lib.set_status(sid, "downloaded", pdf_path=str(raw))
     calls = []
 
-    def parse(path):
+    def parse(path, **kwargs):
         calls.append(path.read_bytes())
         return "## Method\n" + path.read_text(encoding="utf-8") * 40
 
-    monkeypatch.setattr(pipeline, "extract_markdown", parse)
+    monkeypatch.setattr(lifecycle, "extract_markdown", parse)
     try:
         assert pipeline.run_parse(lib, cfg)[0]["parsed"] == 1
         assert pipeline.run_parse(lib, cfg)[0]["parsed"] == 0

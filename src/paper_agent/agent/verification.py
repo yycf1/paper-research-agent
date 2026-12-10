@@ -5,9 +5,6 @@ Concurrent writers can invalidate a state delta; callers should isolate evaluati
 """
 from __future__ import annotations
 
-import hashlib
-import json
-
 from paper_agent.rag.citations import check_citations
 
 KINDS = {'library_add', 'no_library_mutation', 'tool_success', 'evidence_answer'}
@@ -43,10 +40,8 @@ def library_snapshot(executor) -> dict | None:
     lib = getattr(executor, '_lib', None)
     if lib is None:
         return None
-    rows = [tuple(row) for row in lib.conn.execute('select * from papers order by source_id')]
-    ids = [row[0] for row in lib.conn.execute('select source_id from papers order by source_id')]
-    digest = hashlib.sha256(json.dumps(rows, ensure_ascii=False).encode()).hexdigest()
-    return {'ids': ids, 'sha256': digest}
+    # 快照逻辑由 Library 提供（它拥有表结构）；摘要口径见 Library.snapshot 注释
+    return lib.snapshot()
 
 
 def verify_outcome(run, *, before, after, checks=None) -> dict:

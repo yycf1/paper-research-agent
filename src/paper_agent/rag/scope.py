@@ -27,8 +27,15 @@ def where_scope(paper_id=None, paper_ids=None):
 
 
 def check_hits(hits, scope: dict) -> None:
+    """fail-closed 校验：检索结果不得越出请求指定的论文范围。
+
+    笔记命中（mode="note"，paper_id 形如 note:xxx）不参与论文范围校验——它不是论文，
+    越界与否由召回侧自己按挂靠的 paper_id 过滤，见 Retriever.retrieve_notes。
+    """
     allowed = scope.get("paper_ids")
     if allowed is None and scope.get("paper_id") is not None:
         allowed = [scope["paper_id"]]
-    if allowed is not None and any(h.paper_id not in allowed for h in hits):
+    if allowed is None:
+        return
+    if any(getattr(h, "mode", "") != "note" and h.paper_id not in allowed for h in hits):
         raise RuntimeError("检索返回了任务范围之外的论文；已停止使用这些证据")

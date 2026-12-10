@@ -23,7 +23,14 @@ _ACTIONS = {
 }
 
 
-def download_selected_papers(ids: list[str], cfg: dict, lib: Library, result: dict) -> dict:
+def download_selected_papers(ids: list[str], cfg: dict, lib: Library, result: dict,
+                             *, purge_ids: set[str] | None = None) -> dict:
+    """批量下载全文。purge_ids 里的记录若没拿到全文就整条删掉。
+
+    purge_ids 只应包含「本次入库刚新建」的记录：库里原有的记录无论如何都不删，
+    否则一次批量下载失败会把用户既有文献一起冲掉。
+    """
+    purge_ids = purge_ids or set()
     items = [{"source_id": sid, "title": "", "status": "pending", "detail": "等待下载"}
              for sid in dict.fromkeys(ids)]
 
@@ -49,7 +56,13 @@ def download_selected_papers(ids: list[str], cfg: dict, lib: Library, result: di
                 if cached:
                     item.update(status="already_saved", detail="本地已有全文，跳过重复下载")
                 elif not record.paper.pdf_urls and record.paper.source not in {"openalex", "arxiv"} and not record.paper.doi:
-                    item.update(status="no_link", failure_kind="no_link", detail=_ACTIONS["no_link"])
+                    if sid in purge_ids:
+                        lib.delete(sid)
+                        item.update(status="dropped", failure_kind="no_link",
+                                    detail="没有可下载的开放全文，已不保留该题录（避免留下无原文的空壳）",
+                                    action=_ACTIONS["no_link"])
+                    else:
+                        item.update(status="no_link", failure_kind="no_link", detail=_ACTIONS["no_link"])
                 else:
                     item.update(status="running", detail="正在获取全文，可能尝试其他开放副本")
                     publish()
@@ -65,11 +78,20 @@ def download_selected_papers(ids: list[str], cfg: dict, lib: Library, result: di
                         code = getattr(exc, "code", "download_failed")
                         detail = str(exc)[:1500]
                         current = lib.get(sid)
-                        if current:
-                            status = "download_failed" if current.status in {"discovered", "download_failed"} else current.status
-                            lib.set_status(sid, status, error=detail)
-                        item.update(status="no_link" if code == "no_link" else "failed", failure_kind=code,
-                                    detail=detail, action=_ACTIONS.get(code, "可重试未完成项，或给此记录上传全文"),
-                                    attempts=getattr(exc, "attempts", [])[-12:])
+                        has_file = bool(current and current.pdf_path and Path(current.pdf_path).is_file())
+                        if sid in purge_ids and not has_file:
+                            # 本次刚入库、又没拿到全文 → 撤掉，不留空壳
+                            lib.delete(sid)
+                            item.update(status="dropped", failure_kind=code,
+                                        detail="全文获取失败，已不保留该题录：" + detail[:400],
+                                        action=_ACTIONS.get(code, "可重新检索后再试，或手动导入本地文件"),
+                                        attempts=getattr(exc, "attempts", [])[-12:])
+                        else:
+                            if current:
+                                status = "download_failed" if current.status in {"discovered", "download_failed"} else current.status
+                                lib.set_status(sid, status, error=detail)
+                            item.update(status="no_link" if code == "no_link" else "failed", failure_kind=code,
+                                        detail=detail, action=_ACTIONS.get(code, "可重试未完成项，或给此记录上传全文"),
+                                        attempts=getattr(exc, "attempts", [])[-12:])
         publish()
     return {}

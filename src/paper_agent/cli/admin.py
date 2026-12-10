@@ -11,10 +11,10 @@ from openai import OpenAI
 from paper_agent import __version__
 from paper_agent.cli.core import FAIL, OK, SKIP, WARN, _library, app, console
 from paper_agent.config import EndpointConfig, load_config, resolve_endpoint
-from paper_agent.graph.hello import run_hello
+from paper_agent.graph.selfcheck import run_graph_selfcheck
+from paper_agent.llm import test_endpoint
 from paper_agent.services.library_ops import delete_paper
-from paper_agent.sources import SourceUnavailable
-from paper_agent.tools import SOURCE_MODULES
+from paper_agent.sources import SourceUnavailable, enabled_source_modules
 
 
 @app.command()
@@ -28,16 +28,17 @@ def serve(
     host: str = typer.Option("127.0.0.1", "--host", help="监听地址"),
     port: int = typer.Option(8000, "--port", "-p", help="监听端口"),
     reload: bool = typer.Option(False, "--reload", help="开发模式：代码改动自动重启"),
+    no_login: bool = typer.Option(False, "--no-login", help="本机工作区直接进入，仅支持回环地址"),
 ) -> None:
     """启动 Web 服务（REST API + 界面，http://127.0.0.1:8000）。"""
     import uvicorn
 
+    if no_login and host not in {"127.0.0.1", "localhost"}:
+        raise typer.BadParameter("--no-login 仅支持 127.0.0.1 或 localhost", param_hint="--host")
     console.print(f"[bold]paper-agent Web 服务[/bold] → http://{host}:{port}")
     console.print("[dim]API 文档 http://%s:%d/docs ｜ Ctrl+C 停止[/dim]" % (host, port))
-    if reload:
-        uvicorn.run("paper_agent.server.app:app", host=host, port=port, reload=True)
-    else:
-        uvicorn.run("paper_agent.server.app:app", host=host, port=port)
+    target = "paper_agent.server.app:create_local_app" if no_login else "paper_agent.server.app:app"
+    uvicorn.run(target, host=host, port=port, reload=reload, factory=no_login)
 
 
 @app.command()
@@ -62,7 +63,7 @@ def doctor() -> None:
     sources_ok = _check_sources(table, cfg)
 
     try:
-        result = run_hello()
+        result = run_graph_selfcheck()
         table.add_row("LangGraph 图执行", OK, result["message"])
         graph_ok = True
     except Exception as exc:
@@ -134,15 +135,12 @@ def prune(
 
 
 def _check_sources(table: Table, cfg: dict) -> bool:
-    """逐源连通探测；返回是否全部可用。"""
+    """逐源连通探测（已停用源不进入循环）；返回是否全部可用。"""
     proxy = cfg.get("proxy", "") or ""
     source_cfg = cfg.get("sources", {}) or {}
     all_ok = True
-    for name, module in SOURCE_MODULES.items():
+    for name, module in enabled_source_modules(cfg).items():
         label = f"数据源 · {name}"
-        if not (source_cfg.get(name) or {}).get("enabled", True):
-            table.add_row(label, SKIP, "已在 config.yaml 停用")
-            continue
         try:
             if name == "openalex":
                 email = (source_cfg.get("openalex") or {}).get("email", "") or ""
@@ -164,6 +162,10 @@ def _check_endpoint(table: Table, label: str, ep: EndpointConfig, *, is_embeddin
     if not ep.api_key:
         table.add_row(label, SKIP, ".env 中未找到 API Key")
         return False
+    if not is_embedding and ep.protocol == "anthropic":
+        ok, message = test_endpoint(base_url=ep.base_url, api_key=ep.api_key, model=ep.model, protocol=ep.protocol)
+        table.add_row(label, OK if ok else FAIL, message)
+        return ok
     client = OpenAI(base_url=ep.base_url, api_key=ep.api_key, timeout=30, max_retries=1)
     start = time.perf_counter()
     try:

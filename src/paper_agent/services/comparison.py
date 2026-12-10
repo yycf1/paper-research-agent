@@ -1,11 +1,39 @@
-"""Explain explicit experiment-condition gaps without ranking raw metrics."""
+"""Explain explicit experiment-condition gaps without ranking raw metrics.
+
+comparison_report / compare_metric_conditions are pure field logic;
+run_compare is the execution entry shared by the /compare endpoint and the
+chat compare action — HTTP layers must not call each other to reuse it.
+"""
 
 from __future__ import annotations
 
+import json
 from itertools import combinations
 
 CONDITIONS = {"name": "指标名称/参数", "task": "任务", "dataset": "数据集", "split": "数据划分",
               "definition": "指标定义", "unit": "单位", "evaluation_protocol": "评估协议"}
+
+
+def run_compare(topic: str, paper_ids: list[str], *, lib, retriever, cfg: dict) -> dict:
+    """按主题收集各论文证据块并执行比较；作用域/篇数问题抛 ValueError。"""
+    # 局部导入：executor 依赖本模块（comparison_report），模块级导入会成环
+    from paper_agent.agent.executor import ToolExecutor
+    from paper_agent.agent.scope import PaperScope
+
+    scope = PaperScope(lib, allowed_paper_ids=paper_ids)
+    if len(scope.allowed) < 2:
+        raise ValueError("比较需要至少两篇不同论文")
+    executor = ToolExecutor(lib=lib, retriever=retriever, cfg=cfg,
+                            allowed_paper_ids=list(scope.allowed))
+    result = executor.execute("compare_papers",
+                              json.dumps({"topic": topic, "paper_ids": list(scope.allowed)},
+                                         ensure_ascii=False))
+    if not result.ok:
+        # fatal（参数/作用域问题）→ ValueError → HTTP 400；其余（数据源/服务故障）→ RuntimeError → 503
+        if result.status == "fatal":
+            raise ValueError(result.error or "compare_papers 执行失败")
+        raise RuntimeError(result.error or "compare_papers 执行失败")
+    return result.data
 
 
 def _text(value):

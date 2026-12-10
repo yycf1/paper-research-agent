@@ -1,4 +1,4 @@
-import json
+﻿import json
 from dataclasses import replace
 
 import pytest
@@ -19,7 +19,7 @@ from paper_agent.library import Library
 from paper_agent.llm import ChatResponse, ToolCall
 from paper_agent.models import Paper
 from paper_agent.rag.vectorstore import Hit
-from paper_agent.server import routes
+from paper_agent.server import deps
 from paper_agent.server.app import create_app
 from paper_agent.services.facts import load_bound_fields
 from paper_agent.tools import ToolResult
@@ -220,8 +220,8 @@ def test_facts_api_reads_only_current_paper_without_model_calls(tmp_path, monkey
             assert paper_id == "openalex:W1"
             return corpus
 
-    monkeypatch.setattr(routes, "load_config", lambda: cfg)
-    monkeypatch.setattr(routes, "VectorStore", LocalStore)
+    monkeypatch.setattr(deps, "load_config", lambda: cfg)
+    monkeypatch.setattr(deps, "VectorStore", LocalStore)
     client = TestClient(create_app())
     response = client.get("/api/papers/openalex:W1/facts")
     assert response.status_code == 200

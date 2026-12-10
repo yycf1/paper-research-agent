@@ -1,4 +1,4 @@
-"""Agent 任务 API 测试：TestClient + 假模型脚本，全离线。
+﻿"""Agent 任务 API 测试：TestClient + 假模型脚本，全离线。
 
 覆盖：提交/轮询端点、步骤事件增量可见、HITL 确认门的同意与拒绝路径、
 非等待态确认的 409。LLM 经 monkeypatch paper_agent.llm.chat_with_tools
@@ -16,7 +16,7 @@ from fastapi.testclient import TestClient
 from paper_agent.library import Library
 from paper_agent.llm import ChatResponse, ToolCall
 from paper_agent.models import Paper
-from paper_agent.server import routes as rt
+from paper_agent.server import deps
 from paper_agent.server.app import create_app
 
 
@@ -43,8 +43,8 @@ def _cfg(tmp_path) -> dict:
 
 
 def _client(monkeypatch, tmp_path) -> TestClient:
-    monkeypatch.setattr(rt, "load_config", lambda: _cfg(tmp_path))
-    monkeypatch.setattr(rt, "VectorStore", _FakeStore)
+    monkeypatch.setattr(deps, "load_config", lambda: _cfg(tmp_path))
+    monkeypatch.setattr(deps, "VectorStore", _FakeStore)
     monkeypatch.setattr("paper_agent.server.agent_jobs.VectorStore", _FakeStore)
     return TestClient(create_app())
 
@@ -224,9 +224,9 @@ def test_agent_contract_validation_and_history_accounting(monkeypatch, tmp_path)
     live = _wait_status(client, task_id, {'done', 'error'})
     assert live['verification']['status'] == 'passed'
     assert live['telemetry']['call_count'] == 2
-    from paper_agent.server.routes import _history_task
+    from paper_agent.server.agent_jobs import history_task
     trace = next((tmp_path / 'data' / 'traces' / 'web').glob(f'*-{task_id}.jsonl'))
-    disk = _history_task(trace, with_steps=True)
+    disk = history_task(trace, with_steps=True)
     assert disk['telemetry'] == live['telemetry']
     assert disk['verification'] == live['verification']
     assert disk['steps'][0]['observation']['total'] == 0
@@ -370,3 +370,35 @@ def test_agent_events_stream_incremental(monkeypatch, tmp_path):
     assert any(e["type"] == "step" and e["step"]["tool"] == "explore_directions" for e in events)
     assert any(e["type"] == "status" and e["state"]["status"] == "done" for e in events)
     assert types[-1] == "end"
+
+
+# ---------------------------------------------------------------------------
+# 任务记录删除：已结束任务连轨迹一并移除；进行中拒绝；重复删除 404
+# ---------------------------------------------------------------------------
+
+
+def test_agent_task_delete_removes_entry_and_trace(monkeypatch, tmp_path):
+    client = _client(monkeypatch, tmp_path)
+    trace_dir = tmp_path / "data" / "traces" / "web"
+    trace_dir.mkdir(parents=True, exist_ok=True)
+    trace = trace_dir / "20261026-000000-abc123def456.jsonl"
+    trace.write_text(json.dumps({"type": "task", "task": "t"}), encoding="utf-8")
+
+    assert client.delete("/api/agent/tasks/abc123def456").status_code == 200
+    assert not trace.exists()  # 轨迹随记录一起删除
+    assert client.get("/api/agent/tasks/abc123def456").status_code == 404
+    assert client.delete("/api/agent/tasks/abc123def456").status_code == 404
+
+
+def test_agent_task_delete_rejects_running(monkeypatch, tmp_path):
+    from paper_agent.server import agent_jobs as aj
+
+    client = _client(monkeypatch, tmp_path)
+    state = aj.AgentTaskState(id="live-run-1", task="t", status="running", started_at=1.0)
+    aj.registry._tasks["live-run-1"] = aj._Handle(state=state)
+    try:
+        r = client.delete("/api/agent/tasks/live-run-1")
+        assert r.status_code == 409
+        assert aj.registry.get("live-run-1") is not None  # 未被移除
+    finally:
+        aj.registry._tasks.pop("live-run-1", None)

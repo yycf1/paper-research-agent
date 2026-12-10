@@ -1,4 +1,4 @@
-"""运行时设置（M17）测试：覆盖层合并、Key 脱敏、测试连接的取值优先级。
+﻿"""运行时设置（M17）测试：覆盖层合并、Key 脱敏、测试连接的取值优先级。
 
 API 测试沿用 test_api_agent 的模式：monkeypatch routes.load_config 指向
 tmp_path 数据目录（复用真实合并逻辑 load_runtime_settings），全程离线；
@@ -13,7 +13,7 @@ from fastapi.testclient import TestClient
 
 from paper_agent import config as cfg_mod
 from paper_agent.config import resolve_endpoint
-from paper_agent.server import routes as rt
+from paper_agent.server import deps
 from paper_agent.server.app import create_app
 
 _ENV_KEY = "env-key-12345678"
@@ -40,13 +40,15 @@ def _fake_loader(tmp_path):
             cfg["llm"]["model"] = s["model"]
         if s.get("api_key"):
             cfg["llm"]["runtime_api_key"] = s["api_key"]
+        if isinstance(s.get("notes"), dict):
+            cfg["notes"] = {**(cfg.get("notes") or {}), **s["notes"]}
         return cfg
 
     return _load
 
 
 def _client(monkeypatch, tmp_path) -> TestClient:
-    monkeypatch.setattr(rt, "load_config", _fake_loader(tmp_path))
+    monkeypatch.setattr(deps, "load_config", _fake_loader(tmp_path))
     monkeypatch.setenv("PAPER_AGENT_TEST_KEY", _ENV_KEY)
     return TestClient(create_app())
 
@@ -84,9 +86,10 @@ def test_load_config_tolerates_broken_settings(monkeypatch, tmp_path):
 
 
 def test_mask_key():
-    assert rt._mask_key("") == ""
-    assert rt._mask_key("short") == "****"
-    assert rt._mask_key(_WEB_KEY) == "web-****5432"
+    from paper_agent.server.routes.settings import mask_key
+    assert mask_key("") == ""
+    assert mask_key("short") == "****"
+    assert mask_key(_WEB_KEY) == "web-****5432"
 
 
 # ---------------------------------------------------------------------------
@@ -150,14 +153,53 @@ def test_settings_test_prefers_form_values(monkeypatch, tmp_path):
         captured.update(kw)
         return True, "ok 42ms"
 
-    monkeypatch.setattr(rt, "test_endpoint", fake_test)
+    monkeypatch.setattr(deps, "test_endpoint", fake_test)
 
     client.post("/api/settings/test", json={"base_url": "https://form/v1", "model": "form-model", "api_key": "form-key-11111111"})
-    assert captured == {"base_url": "https://form/v1", "api_key": "form-key-11111111", "model": "form-model"}
+    assert captured == {"base_url": "https://form/v1", "api_key": "form-key-11111111", "model": "form-model", "protocol": "openai"}
 
     captured.clear()
     client.post("/api/settings/test", json={})
-    assert captured == {"base_url": "https://cfg.example/v1", "api_key": _ENV_KEY, "model": "cfg-model"}
+    assert captured == {"base_url": "https://cfg.example/v1", "api_key": _ENV_KEY, "model": "cfg-model", "protocol": "openai"}
+
+
+def test_anthropic_settings_keep_protocol_keys_separate(monkeypatch, tmp_path):
+    config_file = tmp_path / "config.yaml"
+    config_file.write_text(json.dumps({
+        "data_dir": str(tmp_path), "llm": {
+            "base_url": "https://cfg.example/v1", "model": "cfg-model", "api_key_env": "PAPER_AGENT_TEST_KEY",
+        },
+    }), encoding="utf-8")
+    monkeypatch.setattr(cfg_mod, "CONFIG_PATH", config_file)
+    monkeypatch.setattr(deps, "load_config", cfg_mod.load_config)
+    monkeypatch.setenv("PAPER_AGENT_TEST_KEY", _ENV_KEY)
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.setattr(cfg_mod, "load_dotenv", lambda _: None)
+    calls = []
+
+    def fake_test(**kwargs):
+        calls.append(kwargs)
+        return True, "fixture"
+
+    monkeypatch.setattr(deps, "test_endpoint", fake_test)
+
+    client = TestClient(create_app())
+    openai = {"base_url": "https://cfg.example/v1", "model": "cfg-model", "protocol": "openai"}
+    anthropic = {"base_url": "https://api.anthropic.com", "model": "claude-fixture", "protocol": "anthropic"}
+    assert client.put("/api/settings", json={**openai, "api_key": _WEB_KEY}).is_success
+    assert client.post("/api/settings/test", json=anthropic).is_success
+    assert calls[-1] == {**anthropic, "api_key": ""}
+
+    native_key = "native-test-key-7890"
+    assert client.put("/api/settings", json={**anthropic, "api_key": native_key}).is_success
+    data = client.get("/api/settings").json()
+    assert data["protocol"] == "anthropic"
+    assert data["has_key"] and data["api_key_masked"] == "nati****7890"
+    assert native_key not in json.dumps(data)
+    assert client.post("/api/settings/test", json={}).is_success
+    assert calls[-1] == {**anthropic, "api_key": native_key}
+    assert client.put("/api/settings", json=openai).is_success
+    assert client.get("/api/settings").json()["api_key_masked"] == "web-****5432"
 
 
 def test_settings_missing_payload_defaults(monkeypatch, tmp_path):
@@ -167,3 +209,24 @@ def test_settings_missing_payload_defaults(monkeypatch, tmp_path):
     data = client.get("/api/settings").json()
     assert data["has_key"] is False
     assert data["api_key_masked"] == ""
+
+
+# ---------------------------------------------------------------------------
+# 笔记检索开关
+# ---------------------------------------------------------------------------
+
+
+def test_notes_retrieval_switch_roundtrip(monkeypatch, tmp_path):
+    """开关默认开；可关可开；不传该字段时保持已存值（老客户端不会清掉设置）。"""
+    c = _client(monkeypatch, tmp_path)
+    assert c.get("/api/settings").json()["notes_in_retrieval"] is True
+
+    payload = {"base_url": "https://x.example/v1", "model": "m"}
+    c.put("/api/settings", json={**payload, "notes_in_retrieval": False})
+    assert c.get("/api/settings").json()["notes_in_retrieval"] is False
+
+    c.put("/api/settings", json={**payload, "notes_in_retrieval": True})
+    assert c.get("/api/settings").json()["notes_in_retrieval"] is True
+
+    c.put("/api/settings", json=payload)  # 不带该字段
+    assert c.get("/api/settings").json()["notes_in_retrieval"] is True

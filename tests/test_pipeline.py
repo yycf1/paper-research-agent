@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import pytest
 
+from paper_agent import sources
 from paper_agent.graph import pipeline as pl
+from paper_agent.services import lifecycle as lc
+from paper_agent.extraction.report import EmptyReportError
 from paper_agent.library import Library
 from paper_agent.models import Paper
 from paper_agent.services.versions import (
@@ -93,7 +96,7 @@ def fake_io(monkeypatch, tmp_path):
         def search(query, max_n, year_from, proxy=""):
             return papers["epmc"][:max_n]
 
-    monkeypatch.setattr(pl, "SOURCE_MODULES", {"openalex": _Src, "europepmc": _Epmc})
+    monkeypatch.setattr(sources, "SOURCE_MODULES", {"openalex": _Src, "europepmc": _Epmc})
 
     def _fake_download(paper, papers_dir, *, proxy=""):
         dest = papers_dir / paper.source_id.replace(":", "_") / "paper.pdf"
@@ -101,19 +104,19 @@ def fake_io(monkeypatch, tmp_path):
         dest.write_bytes(b"%PDF-fake")
         return dest
 
-    monkeypatch.setattr(pl, "download_pdf", _fake_download)
-    monkeypatch.setattr(pl, "extract_markdown", lambda path: "段落内容。" * 60)  # ~300 token
-    monkeypatch.setattr(pl, "chat", lambda messages, **k: ("ok", {"prompt": 1, "completion": 1}))
+    monkeypatch.setattr(lc, "download_pdf", _fake_download)
+    monkeypatch.setattr(lc, "extract_markdown", lambda path, **kwargs: "段落内容。" * 60)  # ~300 token
+    monkeypatch.setattr(lc, "chat", lambda messages, **k: ("ok", {"prompt": 1, "completion": 1}))
     monkeypatch.setattr(
-        pl, "extract_experiment",
+        lc, "extract_experiment",
         lambda markdown, chat_fn=None: {"token_usage": {"prompt": 100, "completion": 50}},
     )
     monkeypatch.setattr(
-        pl, "generate_report",
+        lc, "generate_report",
         lambda markdown, chat_fn=None: ("# 一句话总结\n\n这份报告内容完整，远超空报告阈值。" * 2, {"prompt": 10, "completion": 5}),
     )
-    monkeypatch.setattr(pl, "embed", lambda texts, **kw: [[0.0] * 4 for _ in texts])
-    monkeypatch.setattr(pl, "VectorStore", _make_fake_store(store_state))
+    monkeypatch.setattr(lc, "embed", lambda texts, **kw: [[0.0] * 4 for _ in texts])
+    monkeypatch.setattr(lc, "VectorStore", _make_fake_store(store_state))
     monkeypatch.setattr(pl, "load_config", lambda: cfg)
     return cfg, papers, store_state
 
@@ -165,7 +168,7 @@ def test_download_failure_marks_state(fake_io, monkeypatch, tmp_path):
     def _boom(paper, papers_dir, *, proxy=""):
         raise pl.DownloadError("HTTP 403")
 
-    monkeypatch.setattr(pl, "download_pdf", _boom)
+    monkeypatch.setattr(lc, "download_pdf", _boom)
     params = {"max_per_source": 10, "top_n": 1, "year_from": 2020, "download_budget": 1}
     state = _invoke("test topic", params)
     assert state["stats"]["download_failed"] == 1
@@ -179,7 +182,7 @@ def test_download_failure_marks_state(fake_io, monkeypatch, tmp_path):
 
 def test_parse_empty_result_guard(fake_io, monkeypatch, tmp_path):
     fake_io
-    monkeypatch.setattr(pl, "extract_markdown", lambda path: "太短")
+    monkeypatch.setattr(lc, "extract_markdown", lambda path, **kwargs: "太短")
     params = {"max_per_source": 10, "top_n": 1, "year_from": 2020, "download_budget": 1}
     state = _invoke("test topic", params)
     assert state["stats"]["parse_failed"] == 1
@@ -192,7 +195,7 @@ def test_analyze_skipped_without_llm_key(fake_io, monkeypatch, tmp_path):
     def _no_key(messages, **k):
         raise RuntimeError("未配置 LLM API Key")
 
-    monkeypatch.setattr(pl, "chat", _no_key)
+    monkeypatch.setattr(lc, "chat", _no_key)
     params = {"max_per_source": 10, "top_n": 1, "year_from": 2020, "download_budget": 1}
     state = _invoke("test topic", params)
     assert state["stats"]["analyzed"] == 0
@@ -214,7 +217,7 @@ def test_index_keeps_failed_analyze_retriable(fake_io, monkeypatch, tmp_path):
     def _bad_extract(markdown, chat_fn=None):
         raise ValueError("模型返回坏 JSON，重问后仍失败")
 
-    monkeypatch.setattr(pl, "extract_experiment", _bad_extract)
+    monkeypatch.setattr(lc, "extract_experiment", _bad_extract)
     params = {"max_per_source": 10, "top_n": 1, "year_from": 2020, "download_budget": 1}
     state = _invoke("test topic", params)
     assert state["stats"]["analyze_failed"] == 1
@@ -371,8 +374,8 @@ def test_analyze_repairs_empty_report_preserves_status(fake_io, monkeypatch, tmp
             calls["report"] += 1
             return ("# 一句话总结\n" + "完整报告内容。" * 20, {"prompt": 1, "completion": 1})
 
-        monkeypatch.setattr(pl, "extract_experiment", fake_extract)
-        monkeypatch.setattr(pl, "generate_report", fake_report)
+        monkeypatch.setattr(lc, "extract_experiment", fake_extract)
+        monkeypatch.setattr(lc, "generate_report", fake_report)
         counts, notes = pl.run_analyze(lib, cfg)
         assert calls["extract"] == 0  # experiment.json 在，不重复提取（不重复付费）
         assert calls["report"] == 2
@@ -389,14 +392,14 @@ def test_analyze_empty_reply_keeps_parsed_retriable(fake_io, monkeypatch, tmp_pa
     """generate_report 空报告抛错 → 单篇失败，状态保持 parsed 且 error 保留。"""
     cfg, _papers, _store = fake_io
     monkeypatch.setattr(
-        pl, "extract_experiment",
+        lc, "extract_experiment",
         lambda md, chat_fn=None: {"token_usage": {"prompt": 1, "completion": 1}},
     )
 
     def empty_report(markdown, chat_fn=None):
-        raise pl.EmptyReportError("LLM 返回空报告（重试后仍为空）")
+        raise EmptyReportError("LLM 返回空报告（重试后仍为空）")
 
-    monkeypatch.setattr(pl, "generate_report", empty_report)
+    monkeypatch.setattr(lc, "generate_report", empty_report)
     lib = Library(tmp_path / "data" / "library.db")
     try:
         lib.upsert_paper(_paper("openalex:W1", "Paper One", year=2023))

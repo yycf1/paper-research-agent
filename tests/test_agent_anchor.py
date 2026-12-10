@@ -65,7 +65,7 @@ def test_loop_injects_anchor_constraint(tmp_path):
     ex = _executor(tmp_path, anchor="openalex:W1")
     result = run_agent_task(
         "继续完善复现", executor=ex, cfg={"data_dir": str(tmp_path / "data"), "agent": {}},
-        chat_fn=fake_chat, anchor="openalex:W1",
+        chat_fn=fake_chat,
     )
     assert result.stopped_reason == "final"
     assert "任务锚定" in captured["system"] and "openalex:W1" in captured["system"]

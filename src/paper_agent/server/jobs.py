@@ -90,6 +90,16 @@ class JobRegistry:
         with self._lock:
             return self._jobs.get(job_id)
 
+    def delete(self, job_id: str) -> bool:
+        """删除任务记录（内存表 + jobs.db 行）；running 任务由调用方拒绝。"""
+        with self._lock:
+            job = self._jobs.pop(job_id, None)
+        if job is None:
+            return False
+        with sqlite3.connect(self.db_path, timeout=30) as conn:
+            conn.execute("DELETE FROM jobs WHERE id = ?", (job_id,))
+        return True
+
     def list_jobs(self) -> list[Job]:
         with self._lock:
             return list(self._jobs.values())

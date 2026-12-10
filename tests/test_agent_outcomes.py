@@ -1,4 +1,4 @@
-"""Outcome, accounting and trace regressions; all provider replies are injected."""
+﻿"""Outcome, accounting and trace regressions; all provider replies are injected."""
 import json
 from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
@@ -149,14 +149,14 @@ def test_standalone_qa_has_its_own_call_ledger():
 
 
 def test_interrupted_history_retains_calls(tmp_path):
-    from paper_agent.server.routes import _history_task
+    from paper_agent.server.agent_jobs import history_task
     trace = tmp_path / '20261016-120000-interrupted.jsonl'
     records = [{'type': 'task', 'task': 'not finished'}, {'type': 'call', 'id': 1,
                 'kind': 'chat', 'stage': 'agent.decision', 'model': 'fixture', 'status': 'ok',
                 'usage': {'prompt': 7, 'completion': 3, 'total': 10},
                 'usage_known': True, 'elapsed_ms': 100, 'units': {}}]
     trace.write_text('\n'.join(json.dumps(r) for r in records), encoding='utf-8')
-    data = _history_task(trace, with_steps=True)
+    data = history_task(trace, with_steps=True)
     assert data['status'] == 'error'
     assert data['telemetry']['call_count'] == 1
     assert data['usage'] == {'prompt': 7, 'completion': 3}
@@ -175,7 +175,7 @@ def test_explicit_transport_retries_are_all_recorded(monkeypatch):
             return SimpleNamespace(usage=SimpleNamespace(prompt_tokens=11, completion_tokens=7),
                                    choices=[SimpleNamespace(message=SimpleNamespace(content='ok', tool_calls=[]))])
     monkeypatch.setattr(llm, 'OpenAI', lambda **kw: SimpleNamespace(chat=SimpleNamespace(completions=Completions())))
-    monkeypatch.setattr(llm, 'resolve_endpoint', lambda _: SimpleNamespace(base_url='https://example.invalid', model='fixture', api_key='secret'))
+    monkeypatch.setattr(llm, 'resolve_endpoint', lambda _: llm.EndpointConfig('https://example.invalid', 'fixture', 'secret'))
     monkeypatch.setattr('paper_agent.provider_calls.time.sleep', lambda _: None)
     ledger = CallLedger()
     with task_observation(ledger):

@@ -12,6 +12,8 @@ from paper_agent.models import Paper
 from paper_agent.rag.qa import Retriever, answer_question
 from paper_agent.rag.splitter import split_markdown
 from paper_agent.rag.vectorstore import VectorStore
+from paper_agent.services import lifecycle as lc
+from paper_agent.services import lifecycle as lc
 from paper_agent.services import process as proc
 from paper_agent.services.versions import (
     EXPERIMENT_CONTRACT,
@@ -116,7 +118,7 @@ def test_process_replaces_old_fulltext_and_skips_only_current(tmp_path, monkeypa
     md.write_text("## Method\nnew evidence", encoding="utf-8")
     kd = paths.knowledge_dir(cfg) / safe_dirname(sid)
     save_artifact(kd / "experiment.json", "{}", md.read_text(encoding="utf-8"), cfg, EXPERIMENT_CONTRACT)
-    save_artifact(kd / "report.md", "report", md.read_text(encoding="utf-8"), cfg, REPORT_CONTRACT)
+    save_artifact(kd / "report.md", "# 报告\n" + "完整报告内容。" * 20, md.read_text(encoding="utf-8"), cfg, REPORT_CONTRACT)
     store = VectorStore(paths.vector_dir(cfg))
     _index(store, "## Method\nold evidence", cfg, sid=sid)
     calls = []
@@ -126,8 +128,8 @@ def test_process_replaces_old_fulltext_and_skips_only_current(tmp_path, monkeypa
         assert kwargs["cfg"] == cfg
         return [[1.0, 0.0] for _ in texts]
 
-    monkeypatch.setattr(proc, "embed", embed)
-    monkeypatch.setattr(proc, "chat", lambda *a, **kw: pytest.fail("当前知识产物不可重做"))
+    monkeypatch.setattr(lc, "embed", embed)
+    monkeypatch.setattr(lc, "chat", lambda *a, **kw: pytest.fail("当前知识产物不可重做"))
     try:
         first = proc.process_paper(sid, cfg, lib)
         assert first["final_status"] == "indexed" and len(calls) == 1
@@ -137,9 +139,9 @@ def test_process_replaces_old_fulltext_and_skips_only_current(tmp_path, monkeypa
         second = proc.process_paper(sid, cfg, lib)
         assert second["stages"][-1]["status"] == "skipped" and len(calls) == 1
         md.write_text("## Method\nchanged again", encoding="utf-8")
-        monkeypatch.setattr(proc, "extract_experiment", lambda *a, **kw: {})
-        monkeypatch.setattr(proc, "generate_report", lambda *a, **kw: ("new report", {}))
-        monkeypatch.setattr(proc, "embed", lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("embedding offline")))
+        monkeypatch.setattr(lc, "extract_experiment", lambda *a, **kw: {})
+        monkeypatch.setattr(lc, "generate_report", lambda *a, **kw: ("new report", {}))
+        monkeypatch.setattr(lc, "embed", lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("embedding offline")))
         failed = proc.process_paper(sid, cfg, lib)
         assert failed["final_status"] == "analyzed" and failed["stages"][-1]["status"] == "failed"
         assert store.all_hits(paper_id=sid) == updated
