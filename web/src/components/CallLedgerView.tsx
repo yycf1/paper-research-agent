@@ -17,7 +17,8 @@ function reportedUsage(telemetry: CallTelemetry, kind: string, tokens: number) {
 export default function CallLedgerView({ telemetry }: { telemetry: CallTelemetry }) {
   return <details className="call-ledger"><summary>调用明细与统计范围 · {telemetry.call_count} 次</summary>
     <p className="hint">{telemetry.known_usage_calls} 次返回完整用量，{telemetry.unknown_usage_calls} 次用量未知。
-      失败或未返回用量的调用不计入已报告总量。{telemetry.cost_note}。</p>
+      失败或未返回用量的调用不计入已报告总量。{telemetry.cost_note}
+      {telemetry.cost != null && <> · 本次约 <b>¥{telemetry.cost < 0.01 ? telemetry.cost.toFixed(4) : telemetry.cost.toFixed(2)}</b></>}。</p>
     <p className="hint">对话{reportedUsage(telemetry, "chat", telemetry.prompt + telemetry.completion)} · 向量化{reportedUsage(telemetry, "embedding", telemetry.embedding_tokens)} · 重排序{reportedUsage(telemetry, "rerank", telemetry.rerank_tokens)}</p>
     <div className="call-table-wrap"><table><thead><tr><th>环节</th><th>模型</th><th>结果</th><th>用量</th><th>耗时</th></tr></thead><tbody>
       {telemetry.calls.map((c, i) => <tr key={i}><td>{PHASES[c.stage] || (c.kind === "embedding" ? "向量化" : c.kind === "rerank" ? "重排序" : "工具内部调用")}</td>

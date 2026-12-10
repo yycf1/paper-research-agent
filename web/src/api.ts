@@ -1,5 +1,7 @@
 /** 后端 /api 的类型定义与请求封装。 */
 
+import { notifyUnauthorized } from "./auth";
+
 export interface Paper {
   source_id: string;
   source: string;
@@ -19,6 +21,9 @@ export interface Paper {
   added_at: string;
   tag: string;
   abstract?: string;
+  /** 列表接口附带的真实索引状态；仅表示向量库里有这篇的块，与生命周期 status 不同。 */
+  has_index?: boolean;
+  index_mode?: "fulltext" | "abstract" | null;
 }
 
 export interface PaperDetail extends Paper {
@@ -31,6 +36,34 @@ export interface PaperDetail extends Paper {
   knowledge_current?: boolean;
 }
 
+/** 一条指标（extraction/experiment_flow 的 metrics 元素）。
+ *  以前前端误声明成 string[]，导致富结构被渲染成一串 key-value 文本。 */
+export interface MetricRow {
+  name?: string;
+  value?: string;
+  baseline?: string;
+  model?: string;
+  task?: string;
+  dataset?: string;
+  split?: string;
+  definition?: string;
+  unit?: string;
+  evaluation_protocol?: string;
+}
+
+/** 输入覆盖情况（extraction/coverage.py::document_windows 产出，随产物落盘）。 */
+export interface InputCoverage {
+  total_chars: number;
+  covered_chars: number;
+  status: "complete" | "partial" | string;
+  segment_budget?: number;
+  segment_char_budget?: number;
+  ranges?: { start: number; end: number }[];
+  omitted_ranges?: { start: number; end: number }[];
+  note_truncated_segments?: number[];
+  upstream_parse?: { truncated?: boolean } | null;
+}
+
 /** extraction/normalize_experiment 的 schema（M2），字段值宽松处理。 */
 export interface ExperimentSchema {
   research_goal: string;
@@ -38,19 +71,44 @@ export interface ExperimentSchema {
   datasets: string[];
   hyperparameters: Record<string, string>;
   experiment_steps: string[];
-  metrics: string[];
+  /** 结构化指标。兼容早期可能存成字符串的数据，渲染层两者都处理。 */
+  metrics: (MetricRow | string)[];
   main_results: string[];
   conclusions: string;
   confidence: Record<string, string>;
+  coverage?: InputCoverage;
   missing_fields?: string[];
   token_usage?: { prompt: number; completion: number };
   [k: string]: unknown;
+}
+
+/** 「一键处理」前的费用预估（pricing.py::estimate_paper 的返回结构）。 */
+export interface CostEstimate {
+  available: boolean;
+  reason: string;
+  estimate: {
+    text_chars: number;
+    analyze: {
+      model: string;
+      windows: number;
+      prompt_tokens: number;
+      completion_tokens: number;
+      total_tokens: number;
+      cost: number | null;
+      priced: boolean;
+    };
+    index: { model: string; tokens: number; cost: number | null; priced: boolean };
+    total_cost: number | null;
+    note: string;
+  } | null;
 }
 
 export interface StatusSummary {
   total: number;
   counts: Record<string, number>;
   vector_chunks: number;
+  /** 已建索引、能在研究助手里被引用的论文数（与生命周期 status 无关）。 */
+  askable?: number;
   version: string;
 }
 
@@ -73,7 +131,7 @@ export interface IngestReply {
 export interface DownloadItem {
   source_id: string;
   title: string;
-  status: "pending" | "running" | "saved" | "already_saved" | "no_link" | "failed" | "missing" | "interrupted";
+  status: "pending" | "running" | "saved" | "already_saved" | "no_link" | "failed" | "missing" | "interrupted" | "dropped";
   detail: string;
   failure_kind?: string;
   action?: string;
@@ -110,7 +168,53 @@ export interface SourceRef {
   title: string;
   section: string;
   page: number;
-  chunks?: { n: number; chunk_id: string; page: number; text: string }[];
+  chunks?: { n: number; chunk_id: string; page: number; text: string; section?: string;
+    evidence_id?: string; file_sha256?: string | null }[];
+  kind?: "fulltext" | "abstract" | "note" | "paper";
+}
+
+/** 笔记正文里 [[...]] 解析出的一条链接。missing=目标已被删除。 */
+export interface NoteLink {
+  kind: "paper" | "note";
+  id: string;
+  title: string;
+  missing: boolean;
+}
+
+export interface Note {
+  id: string;
+  title: string;
+  body: string;
+  paper_id: string | null;
+  created_at: string;
+  updated_at: string;
+  links: NoteLink[];
+}
+
+/** 列表项不带 links：批量拉取时不必为每条再查一次链接表。 */
+export interface NoteBrief {
+  id: string;
+  title: string;
+  body: string;
+  paper_id: string | null;
+  /** 挂靠论文的标题；独立笔记为 null。 */
+  paper_title?: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface NoteBacklink {
+  note_id: string;
+  note_title: string;
+  title: string;
+  missing: boolean;
+}
+
+export interface NoteLinkCandidate {
+  kind: "paper" | "note";
+  id: string;
+  title: string;
+  status?: string;
 }
 
 export interface AskReply {
@@ -128,8 +232,30 @@ export interface ComparisonReply {
   comparability?: { pairs: { paper_ids: string[]; metrics: { left_metric: string | null; right_metric: string | null; missing_conditions: string[]; different_conditions: string[] }[] }[] };
 }
 
+export interface ChatSearchReceipt {
+  selected_ids: string[];
+  saved: { source_id: string; title: string }[];
+  existing: { source_id: string; title: string }[];
+  failed: { source_id: string; title: string; reason: string }[];
+}
+
+export interface ChatSearchPreview {
+  candidates: {
+    paper: Pick<Paper, "source_id" | "source" | "title" | "year" | "authors">;
+    duplicate_of: string | null;
+  }[];
+  recommended_ids: string[];
+  receipt?: ChatSearchReceipt;
+}
+
 export interface ChatReply {
   session_id: string;
+  message_id?: number;
+  action?: string;
+  task_id?: string;
+  needs_papers?: boolean;
+  search_preview?: ChatSearchPreview;
+  repro_preview?: { paper_id: string; title: string };
   intent: string;
   reply: string;
   understanding: string;
@@ -160,7 +286,8 @@ export interface ChatMessage {
   notes: string[];
   sources?: SourceRef[] | null;
   details?: { paper_ids?: string[] | null; action?: string; comparison?: ComparisonReply | null;
-    task_id?: string; telemetry?: CallTelemetry; answer_status?: string };
+    task_id?: string; telemetry?: CallTelemetry; answer_status?: string; needs_papers?: boolean;
+    search_preview?: ChatSearchPreview; repro_preview?: ChatReply["repro_preview"] };
   created_at: string;
 }
 
@@ -170,15 +297,23 @@ export interface Job {
   status: "running" | "done" | "error" | "interrupted";
   result: Record<string, unknown>;
   error: string;
+  /** Unix 秒；后端 Job.to_dict 原样携带，列表按时间展示用。 */
+  started_at?: number;
+  finished_at?: number;
 }
 
 /** 运行时设置（M17/M20）：Key 永远只回脱敏形式（尾 4 位）。 */
+export type ModelProtocol = "openai" | "anthropic";
+
 export interface SettingsView {
+  protocol?: ModelProtocol;
   base_url: string;
   model: string;
   api_key_masked: string;
   has_key: boolean;
   theme: "dark" | "light";
+  /** 笔记是否参与问答检索；关掉后问答只检索论文。 */
+  notes_in_retrieval: boolean;
 }
 
 /** Agent 任务的一步工具调用（后端 AgentStep 的序列化）。 */
@@ -210,6 +345,8 @@ export interface CallTelemetry {
   embedding_tokens: number;
   rerank_tokens: number;
   cost_note: string;
+  /** 按价格表算出的人民币金额；未配置价格时为 null。 */
+  cost: number | null;
   calls: { id: number; kind: string; stage: string; model: string; status: string;
     elapsed_ms: number; usage_known: boolean; usage: { prompt?: number; completion?: number; total?: number };
     error_type?: string; units?: Record<string, number> }[];
@@ -323,6 +460,11 @@ async function req<T>(path: string, init?: RequestInit, timeoutMs = 120_000): Pr
     } catch {
       /* 非 JSON 响应 */
     }
+    // 会话过期统一广播给 Gate 切回登录页，避免每个调用点各写一遍跳转
+    if (res.status === 401 && !path.startsWith("/auth")) {
+      notifyUnauthorized();
+      throw new Error("登录已过期，请重新登录");
+    }
     throw new Error(detail);
   }
   return res.json() as Promise<T>;
@@ -336,6 +478,8 @@ export const api = {
     return req<{ total: number; papers: Paper[] }>(`/papers?${usp}`);
   },
   paper: (id: string) => req<PaperDetail>(`/papers/${encodeURIComponent(id)}`),
+  paperEstimate: (id: string) =>
+    req<CostEstimate>(`/papers/${encodeURIComponent(id)}/estimate`),
   paperFacts: (id: string) => req<BoundFields>(`/papers/${encodeURIComponent(id)}/facts`),
   reviewFact: (id: string, source_version: string, claim_sha256: string, status: string, note: string) =>
     req<BoundFields>(`/papers/${encodeURIComponent(id)}/facts/reviews`, { method: "POST", body: JSON.stringify({
@@ -349,7 +493,13 @@ export const api = {
   retryDownload: (id: string) => req<Job>(`/jobs/${encodeURIComponent(id)}/retry`, { method: "POST" }),
   pendingCleanup: () => req<{ items: { source_id: string; error: string }[] }>("/maintenance/cleanup"),
   retryCleanup: () => req<{ remaining: number }>("/maintenance/cleanup", { method: "POST" }),
-  originalFile: (id: string, page?: number) => `/api/papers/${encodeURIComponent(id)}/file${page ? `#page=${page}` : ""}`,
+  originalFile: (id: string, page?: number, version?: string) =>
+    `/api/papers/${encodeURIComponent(id)}/file${version ? `?version=${encodeURIComponent(version)}` : ""}${page ? `#page=${page}` : ""}`,
+  originalFileStatus: (id: string, version?: string) => req<{
+    available: boolean; file_type: string | null; matches_version: boolean;
+  }>(`/papers/${encodeURIComponent(id)}/file-status${version ? `?version=${encodeURIComponent(version)}` : ""}`),
+  /** 解析产物里的插图/公式图片目录（Markdown 里以 images/xxx.png 引用）。 */
+  assetBase: (id: string) => `/api/papers/${encodeURIComponent(id)}/asset/`,
   attachFulltext: (id: string, file: File, replaceExisting = false) => {
     const fd = new FormData();
     fd.append("file", file);
@@ -416,11 +566,18 @@ export const api = {
     req<AskReply>("/ask", { method: "POST", body: JSON.stringify({ question, paper_id, paper_ids }) }),
   compare: (topic: string, paper_ids: string[]) =>
     req<ComparisonReply>("/compare", { method: "POST", body: JSON.stringify({ topic, paper_ids }) }),
-  chat: (message: string, session_id?: string | null, paper_ids?: string[] | null, action: "chat" | "compare" = "chat") =>
+  chat: (message: string, session_id?: string | null, paper_ids?: string[] | null,
+    action: "chat" | "compare" | "auto" = "chat", resume_message_id?: number) =>
     req<ChatReply>("/chat", {
       method: "POST",
-      body: JSON.stringify({ message, session_id: session_id ?? undefined, paper_ids, action }),
+      body: JSON.stringify({ message, session_id: session_id ?? undefined, paper_ids, action, resume_message_id }),
     }),
+  saveChatPapers: (sid: string, messageId: number, paper_ids: string[]) =>
+    req<ChatSearchReceipt>(`/chat/${encodeURIComponent(sid)}/messages/${messageId}/save-papers`, {
+      method: "POST", body: JSON.stringify({ paper_ids }),
+    }),
+  confirmChatReproduction: (sid: string, messageId: number) =>
+    req<{ task_id: string }>(`/chat/${encodeURIComponent(sid)}/messages/${messageId}/confirm-reproduction`, { method: "POST" }),
   sessions: () => req<{ sessions: ChatSession[] }>("/sessions"),
   createSession: (title = "新对话") =>
     req<ChatSession>("/sessions", { method: "POST", body: JSON.stringify({ title }) }),
@@ -428,6 +585,30 @@ export const api = {
     req<{ session_id: string; paper_ids?: string[] | null; messages: ChatMessage[] }>(`/sessions/${sid}/messages`),
   deleteSession: (sid: string) =>
     req<{ ok: boolean }>(`/sessions/${sid}`, { method: "DELETE" }),
+  notes: (params: { paper_id?: string; q?: string } = {}) => {
+    const qs = new URLSearchParams();
+    if (params.paper_id) qs.set("paper_id", params.paper_id);
+    if (params.q) qs.set("q", params.q);
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return req<{ notes: NoteBrief[]; total: number }>(`/notes${suffix}`);
+  },
+  note: (id: string) => req<{ note: Note }>(`/notes/${encodeURIComponent(id)}`),
+  createNote: (title: string, body: string, paper_id: string | null) =>
+    req<{ note: Note }>("/notes", { method: "POST", body: JSON.stringify({ title, body, paper_id }) }),
+  updateNote: (id: string, title: string, body: string) =>
+    req<{ note: Note }>(`/notes/${encodeURIComponent(id)}`,
+      { method: "PUT", body: JSON.stringify({ title, body }) }),
+  deleteNote: (id: string) =>
+    req<{ ok: boolean }>(`/notes/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  noteBacklinks: (kind: "paper" | "note", id: string) =>
+    req<{ links: NoteBacklink[] }>(
+      `/notes/backlinks?kind=${kind}&id=${encodeURIComponent(id)}`),
+  noteLinkCandidates: (q: string, paper_id?: string) => {
+    const qs = new URLSearchParams({ q });
+    if (paper_id) qs.set("paper_id", paper_id);
+    return req<{ papers: NoteLinkCandidate[]; notes: NoteLinkCandidate[] }>(
+      `/notes/link-candidates?${qs.toString()}`);
+  },
   process: (id: string) =>
     req<Job>(`/papers/${encodeURIComponent(id)}/process`, { method: "POST" }),
   plan: (id: string) =>
@@ -460,19 +641,23 @@ export const api = {
     }),
   agentTask: (id: string) => req<AgentTaskState>(`/agent/tasks/${encodeURIComponent(id)}`),
   agentTasks: () => req<{ tasks: AgentTaskBrief[] }>("/agent/tasks"),
+  deleteAgentTask: (id: string) =>
+    req<{ ok: boolean; trace_removed: boolean }>(`/agent/tasks/${encodeURIComponent(id)}`, { method: "DELETE" }),
   agentDemos: () => req<{ demos: AgentTaskState[] }>("/agent/demos"),
   agentConfirm: (id: string, approve: boolean) =>
     req<{ ok: boolean }>(`/agent/tasks/${encodeURIComponent(id)}/confirm`, {
       method: "POST",
       body: JSON.stringify({ approve }),
     }),
+  deleteJob: (id: string) =>
+    req<{ ok: boolean }>(`/jobs/${encodeURIComponent(id)}`, { method: "DELETE" }),
   settings: () => req<SettingsView>("/settings"),
-  saveSettings: (p: { base_url: string; model: string; api_key?: string | null; theme?: "dark" | "light" }) =>
+  saveSettings: (p: { base_url: string; model: string; protocol?: ModelProtocol; api_key?: string | null; theme?: "dark" | "light"; notes_in_retrieval?: boolean }) =>
     req<{ ok: boolean; api_key_masked: string; has_key: boolean }>("/settings", {
       method: "PUT",
       body: JSON.stringify(p),
     }),
-  testSettings: (p: { base_url?: string; model?: string; api_key?: string | null }) =>
+  testSettings: (p: { base_url?: string; model?: string; protocol?: ModelProtocol; api_key?: string | null }) =>
     req<{ ok: boolean; message: string }>("/settings/test", {
       method: "POST",
       body: JSON.stringify(p),

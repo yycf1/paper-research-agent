@@ -10,6 +10,7 @@ const LABELS: Record<DownloadItem["status"], string> = {
   failed: "下载失败",
   missing: "记录已移除",
   interrupted: "下载已中断",
+  dropped: "未取得全文 · 已撤销题录",
 };
 
 export default function DownloadProgress({
@@ -44,6 +45,7 @@ export default function DownloadProgress({
       <p className="hint">
         全文已保存 {count(["saved", "already_saved"])} · 无链接{" "}
         {count(["no_link"])} · 未下载成功 {count(["failed", "missing", "interrupted"])}
+        {count(["dropped"]) > 0 && <> · 已撤销空壳记录 {count(["dropped"])}</>}
         。下载完成后可进入论文开始解析与精读。
       </p>
       {job.error && <p className="err">{job.error}</p>}

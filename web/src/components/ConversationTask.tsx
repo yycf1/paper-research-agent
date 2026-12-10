@@ -5,10 +5,13 @@ import AgentRunReview from "./AgentRunReview";
 export default function ConversationTask({ task, onConfirm, confirming }: {
   task: AgentTaskState; onConfirm: (id: string, approve: boolean) => void; confirming: boolean;
 }) {
+  const runningLabels: Record<string, string> = {
+    read_repro_plan: "正在读取复现方案…", write_code: "正在准备复现实验代码…", run_code: "正在核对复现实验结果…",
+    search_papers: "正在整理检索结果…", compare_papers: "正在整理比较依据…",
+  };
+  const currentTool = task.steps?.at(-1)?.tool;
   return <section className="conversation-task" aria-label="执行操作记录">
-    <h2>执行操作</h2>
-    <AgentRunReview task={task} />
-    {task.status === "running" && <p className="hint"><span className="spin" /> 正在执行，步骤会显示在这里。</p>}
+    {task.status === "running" && <p className="hint" role="status"><span className="spin" /> {runningLabels[currentTool ?? ""] ?? "正在处理研究任务…"}</p>}
     {task.status === "waiting_confirm" && task.pending_confirm && <div className="confirm-box">
       <strong>需要确认 · {task.pending_confirm.count} 项操作</strong>
       {task.pending_confirm.titles.slice(0, 5).map((t, i) => <p key={i}>{t}</p>)}
@@ -22,5 +25,9 @@ export default function ConversationTask({ task, onConfirm, confirming }: {
       {task.stopped_reason === "token_budget" && <p className="hint">已达用量预算，以下总结基于已有结果。</p>}
       <Markdown text={task.answer || "模型未返回总结，请查看执行步骤与验收结果。"} />
     </div>}
+    <details className="comparison-evidence">
+      <summary>查看执行步骤{task.step_count ? `（${task.step_count}）` : ""}</summary>
+      <AgentRunReview task={task} />
+    </details>
   </section>;
 }

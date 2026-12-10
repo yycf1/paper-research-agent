@@ -5,6 +5,17 @@ import Evidence from "./Evidence";
 export default function AnswerSources({ sources, onOpenDetail }: {
   sources: SourceRef[]; onOpenDetail: (id: string) => void;
 }) {
+  const [opened, setOpened] = useState(false);
+  return <details className="answer-sources"
+    onToggle={event => { if (event.currentTarget.open) setOpened(true); }}>
+    <summary>查看来源（{sources.length}）</summary>
+    {opened && <SourceCards sources={sources} onOpenDetail={onOpenDetail} />}
+  </details>;
+}
+
+function SourceCards({ sources, onOpenDetail }: {
+  sources: SourceRef[]; onOpenDetail: (id: string) => void;
+}) {
   const [types, setTypes] = useState<Record<string, string | null | undefined>>({});
   useEffect(() => {
     let current = true;

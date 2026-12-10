@@ -1,12 +1,14 @@
 import React, { useEffect, useState } from "react";
-import { api, pollJob, type AskReply, type ExperimentSchema, type Job, type PaperDetail, type ReproView } from "../api";
+import { api, pollJob, type AskReply, type CostEstimate, type ExperimentSchema, type InputCoverage, type Job, type MetricRow, type PaperDetail, type ReproView } from "../api";
 import Markdown from "../md";
+import CitedAnswer from "./CitedAnswer";
 import Evidence from "./Evidence";
 import { PaperFacts } from "./FieldEvidence";
-import { statusLabel } from "../labels";
+import { sourceLabel, statusLabel } from "../labels";
 import DownloadProgress from "./DownloadProgress";
+import NotesPanel from "./NotesPanel";
 
-type Tab = "report" | "experiment" | "facts" | "plan" | "fulltext" | "abstract";
+type Tab = "report" | "experiment" | "facts" | "plan" | "notes" | "fulltext" | "abstract";
 
 /** 一键处理的 5 个阶段（与后端 process.py 的 STAGE_LABELS 对应，顺序即执行序）。 */
 const CANON_STAGES = [
@@ -24,15 +26,21 @@ export default function PaperDetail({
   onClose,
   onChanged,
   onStartAgent,
+  onOpenPaper,
 }: {
   id: string;
   onClose: () => void;
   onChanged: () => void;
   onStartAgent: (task: string, anchor: string) => void;
+  /** 笔记里点了指向别的论文的链接时跳转过去；不传则链接不可点。 */
+  onOpenPaper?: (id: string) => void;
 }) {
   const [paper, setPaper] = useState<PaperDetail | null>(null);
-  const [tab, setTab] = useState<Tab>("report");
+  const [tab, setTab] = useState<Tab>(() =>
+    new URLSearchParams(location.search).get("section") === "facts" ? "facts" : "report");
   const [err, setErr] = useState("");
+  /** 「一键处理」费用预估：进入详情页就取一次，处理完成后作废重取。 */
+  const [estimate, setEstimate] = useState<CostEstimate | null>(null);
   const [job, setJob] = useState<Job | null>(null);
   const [planning, setPlanning] = useState(false);
   const [groups, setGroups] = useState<{ name: string; count: number }[]>([]);
@@ -52,6 +60,8 @@ export default function PaperDetail({
     api.tags().then((t) => setGroups(t.tags)).catch(() => {});
     // 复现产物（工作区文件/运行记录）与论文主体独立加载，缺省不阻塞详情
     api.paperRepro(id).then(setRepro).catch(() => {});
+    // 费用预估独立加载：失败不影响正文（价格表没配时后端仍会返回结构）
+    api.paperEstimate(id).then(setEstimate).catch(() => setEstimate(null));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id]);
 
@@ -149,7 +159,8 @@ export default function PaperDetail({
   const tabs = ([
     { k: "report", label: "精读报告", show: !!paper.report?.trim() },
     { k: "experiment", label: "实验结构", show: !!exp },
-    { k: "facts", label: "字段依据", show: true },
+    { k: "notes", label: "我的笔记", show: true },
+    { k: "facts", label: "字段证据", show: true },
     { k: "plan", label: "复现", show: hasReproArtifacts },
     { k: "fulltext", label: "全文", show: !!paper.full_text },
     { k: "abstract", label: "摘要", show: !!paper.abstract },
@@ -164,6 +175,9 @@ export default function PaperDetail({
   const totalMs = stageRecs.reduce((acc, s) => acc + (s.duration_ms || 0), 0);
   // 针对本文提问的前提：全文已入知识库（处理链完成或至少已分析）
   const canAsk = paper.index_state?.can_ask === true;
+  // 产物全部最新时，「重新处理」只是一次全跳过的空转：降级为次要按钮，
+  // 费用估算条也不再展示（此时预估 ¥0 与展示的 ¥0.00xx 一样误导）。
+  const upToDate = paper.index_state?.status === "ready" && paper.knowledge_current !== false;
 
   const doDelete = async () => {
     const shown = paper.title.length > 40 ? paper.title.slice(0, 40) + "…" : paper.title;
@@ -182,69 +196,88 @@ export default function PaperDetail({
   return (
     <div className="detail-pane">
       <button className="reader-back" onClick={onClose}>← 返回文献库</button>
-      <div style={{ display: "flex", justifyContent: "space-between", gap: 10 }}>
-        <h2>{paper.title}</h2>
-        <div style={{ display: "flex", gap: 8, whiteSpace: "nowrap", height: 36 }}>
-          <button className="danger" onClick={doDelete}>删除</button>
+      <header className="detail-head">
+        <div className="detail-head-main">
+          <h2 className="detail-title">{paper.title}</h2>
+          <div className="detail-meta-line">
+            <span className={`status-pill status-${paper.status}`}>{statusLabel(paper.status)}</span>
+            <span className={`tag src src-${paper.source}`}>{sourceLabel(paper.source)}</span>
+            {paper.year && <span>{paper.year} 年</span>}
+            {paper.citations != null && <span>被引 {paper.citations}</span>}
+            <select
+              value={paper.tag || "__none__"}
+              onChange={(e) => changeTag(e.target.value)}
+              title="移动到其它分组"
+            >
+              <option value="__none__">未分组</option>
+              {groups.map((g) => (
+                <option key={g.name} value={g.name}>分组：{g.name}</option>
+              ))}
+              <option value="__new__">＋ 新建分组…</option>
+            </select>
+          </div>
+          {(paper.doi || paper.authors.length > 0) && (
+            <div className="detail-submeta">
+              {paper.doi && <span className="detail-doi" title={paper.doi}>DOI {paper.doi}</span>}
+              {paper.authors.length > 0 && (
+                <span title={paper.authors.join(", ")}>
+                  {paper.authors.slice(0, 3).join(", ")}
+                  {paper.authors.length > 3 ? ` 等 ${paper.authors.length} 人` : ""}
+                </span>
+              )}
+            </div>
+          )}
+        </div>
+        <div className="detail-actions">
+          <button
+            className={upToDate ? "secondary" : "primary"}
+            onClick={process}
+            disabled={processing || planning || acquiring}
+            title={upToDate
+              ? "产物都是最新的：重跑会自动跳过全部阶段，仅在原文或知识过期时才需要"
+              : "下载全文 → 解析 → 提取实验结构与精读报告 → 向量索引。完成后可针对本文提问、生成复现方案"}
+          >
+            {processing ? "处理中…" : paper.full_text ? "重新处理" : "一键处理"}
+          </button>
           <button
             className="secondary"
-            style={{ height: "100%" }}
             onClick={makePlan}
             disabled={planning || processing || acquiring || !paper.experiment}
             title={paper.experiment ? "依据实验知识生成复现方案（repro_plan.md）" : "需要先完成知识提取（experiment.json）"}
           >
-            {planning ? "规划中…" : paper.repro_plan ? "重新规划" : "生成复现方案"}
+            {planning ? "规划中…" : paper.repro_plan ? "重新规划" : "复现方案"}
           </button>
-          <button
-            className="primary"
-            style={{ height: "100%" }}
-            onClick={process}
-            disabled={processing || planning || acquiring}
-            title="下载全文 → 解析 → 提取实验结构与精读报告 → 向量索引。完成后可针对本文提问、生成复现方案"
-          >
-            {processing ? "处理中…" : paper.full_text ? "重新处理" : "一键处理"}
-          </button>
+          <details className="more-actions">
+            <summary aria-label="更多操作" title="更多操作">⋯</summary>
+            <div className="more-menu">
+              <button className="danger-ghost" onClick={doDelete}>删除这篇文献</button>
+            </div>
+          </details>
         </div>
-      </div>
+      </header>
       {err && <div className="local-error" role="alert">{err}</div>}
-      <section className="surface-card fulltext-actions" aria-label="获取与核对全文">
-        <h3>全文文件</h3>
+      {!upToDate && <CostHint estimate={estimate} />}
+      <section className="fulltext-bar" aria-label="获取与核对全文">
+        <span className="fb-label">全文</span>
         {paper.has_local_file ? <>
-          <a className="btn-outline" href={api.originalFile(id)} target="_blank" rel="noreferrer">{paper.local_file_type === "docx" ? "下载原始 DOCX" : "打开原始 PDF"}</a>
-          {paper.local_file_type === "docx" && <p className="hint">DOCX 没有稳定页码，请按章节和证据文本核对原文。</p>}
-          <label className="btn-outline upload-btn">更换全文<input type="file" accept=".pdf,.docx" hidden disabled={processing || acquiring} aria-label="更换本文全文" onChange={(e) => {
+          <span className="fb-file">{paper.local_file_type === "docx" ? "原始 DOCX" : "原始 PDF"}</span>
+          {paper.local_file_type === "docx" && <span className="fb-note">无稳定页码，按章节核对</span>}
+          <a className="btn-outline sm" href={api.originalFile(id)} target="_blank" rel="noreferrer">{paper.local_file_type === "docx" ? "下载" : "打开"}</a>
+          <label className="btn-outline sm upload-btn">更换<input type="file" accept=".pdf,.docx" hidden disabled={processing || acquiring} aria-label="更换本文全文" onChange={(e) => {
             const file = e.target.files?.[0]; if (file) void uploadFulltext(file); e.currentTarget.value = "";
           }} /></label>
         </> : <>
-          <p className="hint">可单独获取全文，也可把自己的 PDF/DOCX 补到此记录。保存后再按需分析。</p>
-          <button disabled={processing || acquiring} onClick={() => void downloadOnly()}>{acquiring ? "获取中…" : "仅下载本文全文"}</button>
-          <label className="btn-outline upload-btn">给此记录上传全文<input type="file" accept=".pdf,.docx" hidden disabled={processing || acquiring} aria-label="给此记录上传全文" onChange={(e) => {
+          <span className="fb-file fb-empty">还没有全文</span>
+          <span className="fb-note">可单独获取，也可补上自己的 PDF/DOCX</span>
+          <button className="sm" disabled={processing || acquiring} onClick={() => void downloadOnly()}>{acquiring ? "获取中…" : "仅下载全文"}</button>
+          <label className="btn-outline sm upload-btn">上传<input type="file" accept=".pdf,.docx" hidden disabled={processing || acquiring} aria-label="给此记录上传全文" onChange={(e) => {
             const file = e.target.files?.[0]; if (file) void uploadFulltext(file); e.currentTarget.value = "";
           }} /></label>
-          {paper.landing_page && <a href={paper.landing_page} target="_blank" rel="noreferrer">访问来源页面</a>}
+          {paper.landing_page && <a className="link-sm" href={paper.landing_page} target="_blank" rel="noreferrer">来源页 ↗</a>}
         </>}
-        {acquisition && <DownloadProgress job={acquisition} onOpenDetail={() => {}} onRetried={(j) => void followDownload(j)} />}
       </section>
-      <div className="readiness-strip"><span className={`readiness-badge ${canAsk ? "ready" : "pending"}`}>{paper.index_state?.status === "ready" ? "索引就绪" : paper.index_state?.status === "legacy" ? "历史索引，建议更新" : paper.index_state?.status === "stale" ? "索引已过期" : "尚未建立可用索引"}</span><span>{paper.index_state?.chunk_count ?? "—"} 个知识块 · 问答范围：仅本文</span>{paper.knowledge_current === false && paper.experiment && <span>知识产物需要重新核对或处理</span>}</div>
-      <div className="meta-row">
-        <span className={`tag status-${paper.status}`}>{statusLabel(paper.status)}</span>
-        <span>{paper.source}</span>
-        <select
-          value={paper.tag || "__none__"}
-          onChange={(e) => changeTag(e.target.value)}
-          style={{ height: 26, fontSize: 12 }}
-          title="移动到其它分组"
-        >
-          <option value="__none__">未分组</option>
-          {groups.map((g) => (
-            <option key={g.name} value={g.name}>分组：{g.name}</option>
-          ))}
-          <option value="__new__">＋ 新建分组…</option>
-        </select>
-        {paper.year && <span>{paper.year} 年</span>}
-        {paper.citations != null && <span>被引 {paper.citations}</span>}
-        {paper.doi && <span>DOI: {paper.doi}</span>}
-        {paper.authors.length > 0 && <span>{paper.authors.slice(0, 4).join(", ")}{paper.authors.length > 4 ? " 等" : ""}</span>}
+      {acquisition && <div className="fulltext-progress"><DownloadProgress job={acquisition} onOpenDetail={() => {}} onRetried={(j) => void followDownload(j)} /></div>}
+      <div className="readiness-strip"><span className={`readiness-badge ${canAsk ? "ready" : "pending"}`}>{paper.index_state?.status === "ready" ? "索引就绪" : paper.index_state?.status === "legacy" ? "历史索引，建议更新" : paper.index_state?.status === "stale" ? "索引已过期" : "尚未建立可用索引"}</span><span>{paper.index_state?.chunk_count ?? "—"} 个知识块 · 问答范围：仅本文</span>{paper.knowledge_current === false && paper.experiment && <span>知识产物需要重新核对或处理</span>}
       </div>
 
       {job && (processing || (jobDone && stageRecs.length > 0)) && (
@@ -301,11 +334,17 @@ export default function PaperDetail({
         </div>
       ) : (
         <>
-          <div className="chips" style={{ marginBottom: 10 }}>
+          <div className="detail-tabs" role="tablist" aria-label="本文内容">
             {tabs.map((t) => (
-              <span key={t.k} className={`chip ${active === t.k ? "on" : ""}`} onClick={() => setTab(t.k)}>
+              <button
+                key={t.k}
+                role="tab"
+                aria-selected={active === t.k}
+                className={`detail-tab ${active === t.k ? "on" : ""}`}
+                onClick={() => setTab(t.k)}
+              >
                 {t.label}
-              </span>
+              </button>
             ))}
           </div>
           {active === "report" && <div className="section-block"><Markdown className="body-md tall" text={paper.report ?? ""} /></div>}
@@ -338,7 +377,7 @@ export default function PaperDetail({
                   >
                     🤖 交给 Agent 续做（锚定本论文）
                   </button>
-                  <span className="hint">任务会预填到「助手 → Agent 任务」，确认后执行；执行器将移除检索/入库类工具</span>
+                  <span className="hint">任务会预填到研究助手，发送后继续这篇论文的复现。</span>
                 </div>
               )}
               </details>
@@ -346,9 +385,10 @@ export default function PaperDetail({
           )}
           {active === "abstract" && <div className="section-block"><div className="body">{stripHtml(paper.abstract)}</div></div>}
           {active === "fulltext" && (
-            <div className="section-block"><Markdown className="body-md tall" text={paper.full_text ?? ""} /></div>
+            <div className="section-block"><Markdown className="body-md tall" text={paper.full_text ?? ""} assetBase={api.assetBase(id)} /></div>
           )}
           {active === "experiment" && exp && <ExperimentView exp={exp} />}
+          {active === "notes" && <NotesPanel paperId={id} onOpenPaper={onOpenPaper} />}
           {active === "facts" && <PaperFacts key={`${id}-${revision}`} id={id} title={paper.title} fileType={paper.has_local_file ? paper.local_file_type : null} />}
         </>
       )}
@@ -372,7 +412,7 @@ export default function PaperDetail({
           </div>
           {askOut && (
             <div className="ask-out">
-              <Markdown text={askOut.answer} />
+              <CitedAnswer text={askOut.answer} sources={askOut.sources} />
               {askOut.sources.length > 0 && (
                 <div className="ask-src">
                   {askOut.sources.map((s, i) => (
@@ -474,6 +514,91 @@ function stripHtml(s: string): string {
   return s.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
 }
 
+/** 金额：小额显示到分位以下，否则一律 ¥0.00 看不出差别。 */
+function fmtCost(v: number | null): string {
+  if (v == null) return "价格未配置";
+  if (v === 0) return "¥0";
+  if (v < 0.01) return `¥${v.toFixed(4)}`;
+  return `¥${v.toFixed(2)}`;
+}
+
+function fmtTokens(n: number): string {
+  return n >= 10000 ? `${(n / 10000).toFixed(1)} 万` : n.toLocaleString();
+}
+
+/** 「一键处理」费用提示：点之前先让用户知道这一步要花多少钱。 */
+function CostHint({ estimate }: { estimate: CostEstimate | null }) {
+  if (!estimate) return null;
+  const est = estimate.estimate;
+  if (!estimate.available || !est) return <p className="cost-hint">{estimate.reason}</p>;
+  const { analyze, index } = est;
+  const parts: string[] = [];
+  parts.push(`分析 ${fmtTokens(analyze.total_tokens)} tokens` + (analyze.cost != null ? ` ≈ ${fmtCost(analyze.cost)}` : ""));
+  parts.push(`索引 ${fmtTokens(index.tokens)} tokens` + (index.cost != null ? ` ≈ ${fmtCost(index.cost)}` : ""));
+  return <p className="cost-hint">
+    <span>本次处理预计消耗</span>
+    <b>{fmtCost(est.total_cost)}</b>
+    <span className="hint">（{parts.join(" ｜ ")}）</span>
+  </p>;
+}
+
+/** 输入覆盖提示：extraction 只读了部分文本时必须说清楚，否则用户会把「没提取到」当成「论文没写」。 */
+function CoverageNote({ coverage }: { coverage?: InputCoverage }) {
+  if (!coverage || !coverage.total_chars) return null;
+  const limited = coverage.status === "partial" || coverage.upstream_parse?.truncated === true;
+  const segs = coverage.ranges?.length ?? 0;
+  return <p className={`coverage-note ${limited ? "partial" : ""}`}>
+    <b>输入覆盖</b>
+    {coverage.covered_chars.toLocaleString()} / {coverage.total_chars.toLocaleString()} 字符
+    {segs > 0 && `（${segs} 段）`}
+    {limited ? " · 部分覆盖，未覆盖内容不能据此判定缺失" : " · 已覆盖解析文本，细节仍需核对 PDF 原文与表格"}
+  </p>;
+}
+
+/** 指标表：name/value/baseline/model/dataset/条件 各占一列。
+ *  之前整块用 renderValue 渲染，10 个字段挤成一条 key-value 文本，完全没法扫。 */
+function MetricsTable({ metrics }: { metrics?: (MetricRow | string)[] }) {
+  const rows = (metrics ?? [])
+    .map((m) => (typeof m === "string" ? ({ name: m } as MetricRow) : m))
+    .filter((m) => (m.name ?? "").trim() || (m.value ?? "").trim());
+  if (rows.length === 0) return null;
+  const withBaseline = rows.filter((r) => (r.baseline ?? "").trim()).length;
+  return <div className="section-block">
+    <h3>
+      评价指标
+      <span className="hint" style={{ fontWeight: 400, marginLeft: 8 }}>
+        共 {rows.length} 条{withBaseline > 0 ? `，${withBaseline} 条带基线对比` : "，原文未给基线"}
+      </span>
+    </h3>
+    <div className="metrics-wrap">
+      <table className="metrics-table">
+        <thead>
+          <tr>
+            <th>指标</th><th>数值</th><th>基线</th><th>模型 / 任务</th><th>数据集</th><th>设置</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((r, i) => {
+            const setting = [r.split, r.evaluation_protocol].filter(Boolean).join(" · ");
+            const modelTask = [r.model, r.task].filter(Boolean).join(" · ");
+            return <tr key={i}>
+              <td title={r.definition ? `定义：${r.definition}` : undefined}>
+                {r.name || "—"}
+                {r.definition && <span className="metrics-def" title={r.definition}>定义</span>}
+              </td>
+              <td className="num">{r.value || "—"}{r.unit && r.value ? <span className="metrics-unit"> {r.unit}</span> : null}</td>
+              <td>{r.baseline || "—"}</td>
+              <td>{modelTask || "—"}</td>
+              <td>{r.dataset || "—"}</td>
+              <td>{setting || "—"}</td>
+            </tr>;
+          })}
+        </tbody>
+      </table>
+    </div>
+  </div>;
+}
+
 function ExperimentView({ exp }: { exp: ExperimentSchema }) {
   const conf = exp.confidence ?? {};
   const assets = isRecord(exp.repro_assets) ? exp.repro_assets : null;
@@ -486,13 +611,14 @@ function ExperimentView({ exp }: { exp: ExperimentSchema }) {
   ];
   return (
     <div className="section-block">
+      <CoverageNote coverage={exp.coverage} />
       <div className="kv" style={{ marginBottom: 14 }}>
         <div className="k">研究目标</div><div>{renderValue(exp.research_goal)}</div>
         <div className="k">方法</div><div>{renderValue(exp.method)}</div>
         <div className="k">数据集</div><div>{renderValue(exp.datasets)}</div>
-        <div className="k">评价指标</div><div>{renderValue(exp.metrics)}</div>
         <div className="k">结论</div><div>{renderValue(exp.conclusions)}</div>
       </div>
+      <MetricsTable metrics={exp.metrics} />
       <div className="section-block">
         <h3>实验步骤</h3>
         <div className="body"><ol className="plain" style={{ margin: 0, paddingLeft: 20 }}>{toList(exp.experiment_steps).map((s, i) => <li key={i}>{renderValue(s)}</li>)}</ol></div>

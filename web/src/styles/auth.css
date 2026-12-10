@@ -1,0 +1,197 @@
+/* ==========================================================================
+   登录 / 初始化页。与工作区共用 tokens.css，不引入第二套视觉语言。
+   ========================================================================== */
+
+/* 登录页：与工作区共用一套 token，不引入第二套视觉语言 */
+
+.auth-splash {
+  min-height: 100vh;
+  display: grid;
+  place-items: center;
+  color: var(--muted);
+  font-size: var(--text-sm, 13px);
+  background: var(--bg);
+}
+
+.auth-page {
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 18px;
+  padding: 32px 20px;
+  /* 顶部一抹靛蓝氛围光，暗亮两主题都由 token 推导 */
+  background:
+    radial-gradient(900px 480px at 18% -12%, var(--accent-soft), transparent 62%),
+    radial-gradient(720px 420px at 88% 112%, var(--accent-soft), transparent 58%),
+    var(--bg);
+}
+
+.auth-card {
+  width: 100%;
+  max-width: 720px;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--r-xl);
+  box-shadow: var(--shadow-lg);
+  overflow: hidden;
+}
+
+/* ---------- 左：品牌 ---------- */
+.auth-brand {
+  padding: 36px 32px;
+  background: var(--panel-2);
+  border-right: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.auth-mark {
+  width: 40px;
+  height: 40px;
+  display: grid;
+  place-items: center;
+  border-radius: 10px;
+  background: linear-gradient(135deg, var(--accent) 0%, var(--accent-deep) 100%);
+  color: #fff;
+  font-size: 17px;
+  font-weight: 400;
+  margin-bottom: 8px;
+  box-shadow: var(--shadow-sm);
+}
+
+.auth-brand h1 {
+  font-size: 17px;
+  font-weight: 700;
+  line-height: 1.4;
+  margin: 0;
+}
+
+.auth-sub {
+  font-size: 13px;
+  color: var(--muted);
+  margin: 0;
+}
+
+.auth-points {
+  list-style: none;
+  margin: 18px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.auth-points li {
+  position: relative;
+  padding-left: 16px;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--muted);
+}
+
+.auth-points li::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 7px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+  opacity: 0.55;
+}
+
+/* ---------- 右：表单 ---------- */
+.auth-form {
+  padding: 36px 32px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.auth-form h2 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.auth-tip {
+  margin: 0 0 4px;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--muted);
+}
+
+.auth-form label {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.auth-form label > span {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.auth-form input {
+  height: var(--ctl-lg);
+  padding: 0 10px;
+  font-size: 13px;
+  color: var(--text);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius, 8px);
+  outline: none;
+}
+
+.auth-form input:focus {
+  border-color: var(--accent-border, var(--accent));
+  box-shadow: var(--ring);
+}
+
+.auth-form button[type="submit"] {
+  margin-top: 6px;
+  height: var(--ctl-lg);
+  font-size: 13px;
+}
+
+.auth-error {
+  padding: 8px 10px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--red);
+  background: var(--red-soft);
+  border: 1px solid var(--red-border);
+  border-radius: var(--radius, 8px);
+}
+
+.auth-foot {
+  margin: 0;
+  font-size: 12px;
+  color: var(--muted);
+  opacity: 0.8;
+}
+
+/* ---------- 窄屏：单栏 ---------- */
+@media (max-width: 640px) {
+  .auth-card {
+    grid-template-columns: 1fr;
+    max-width: 380px;
+  }
+  .auth-brand {
+    padding: 24px 24px 20px;
+    border-right: 0;
+    border-bottom: 1px solid var(--border);
+  }
+  .auth-points {
+    display: none;
+  }
+  .auth-form {
+    padding: 24px;
+  }
+}

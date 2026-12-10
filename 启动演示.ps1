@@ -20,5 +20,5 @@ if ($Rebuild -or -not (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'web\dist
     } finally { Pop-Location }
 }
 Write-Host "Open http://127.0.0.1:$Port  (Ctrl+C to stop)"
-& $python -m paper_agent.cli serve --host 127.0.0.1 --port $Port
+& $python -m paper_agent.cli serve --host 127.0.0.1 --port $Port --no-login
 if ($LASTEXITCODE -ne 0) { throw 'Web server exited with an error.' }

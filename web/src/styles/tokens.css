@@ -1,0 +1,170 @@
+/* ==========================================================================
+   设计参数（唯一来源）
+   颜色 / 字号 / 控件高度 / 圆角 / 间距 / 动效，全站只在这里定义。
+   组件里请引用变量，不要写新的 px 或色值。
+   ========================================================================== */
+
+/* ==========================================================================
+   paper-agent 全站样式（2026-10 二次精修）
+   - 所有颜色经语义 token 引用：:root 默认暗色，[data-theme="light"] 覆盖变量
+     即可整站切换；组件规则不出现硬编码色值。
+   - 视觉基准：Linear / Claude 一类的研究工具——深色近黑、分层靠面板明度与
+     细描边，浅色用白卡 + 柔和阴影；强调色只在动作与选中态出现。
+   - 结构：token → 基础 → 顶栏 → 通用控件 → 文献库 → 详情/处理 → 助手 →
+     弹窗/设置 → Markdown → 杂项
+   ========================================================================== */
+
+:root {
+  color-scheme: dark;
+
+  /* 表面 —— 暗色三层面板：bg(页面) < panel(卡片) < panel-2(悬浮/输入)。
+     每层明度差约 3%，配合描边让层级在低对比屏上也读得出来 */
+  --bg: #0b0d12;
+  --panel: #12151c;
+  --panel-2: #1a1e28;
+  --border: #232836;
+  --text: #e8ebf1;
+  --muted: #939cab;
+
+  /* 侧栏底色：比页面略抬一层，又不至于像卡片 */
+  --rail-bg: #0d0f16;
+
+  /* 交互态 */
+  --fill-hover: rgba(255, 255, 255, 0.055);
+  --row-line: rgba(255, 255, 255, 0.055);
+  --selection: rgba(125, 143, 254, 0.32);
+
+  /* 强调色：靛蓝，暗色下提亮保证 4.5:1 */
+  --accent: #7d8ffe;
+  --accent-2: #9aa7ff;
+  --accent-deep: #5061f2;
+  --accent-soft: rgba(125, 143, 254, 0.13);
+  --accent-border: rgba(125, 143, 254, 0.38);
+
+  /* 语义色（文字 / 软底 / 描边） */
+  --green: #3fb96f;
+  --green-soft: rgba(63, 185, 111, 0.1);
+  --green-border: rgba(63, 185, 111, 0.4);
+  --red: #f0776f;
+  --red-soft: rgba(224, 86, 79, 0.08);
+  --red-border: rgba(224, 86, 79, 0.4);
+  --yellow: #d9a53f;
+  --yellow-soft: rgba(217, 165, 63, 0.12);
+  --yellow-border: rgba(217, 165, 63, 0.42);
+  --purple: #b48cff;
+  --purple-soft: rgba(180, 140, 255, 0.12);
+  --purple-border: rgba(180, 140, 255, 0.4);
+  --muted-soft: rgba(154, 163, 178, 0.12);
+
+  /* 杂项 */
+  --mask: rgba(2, 4, 10, 0.62);
+  --subtle: rgba(255, 255, 255, 0.025);
+  --scroll: #2c3342;
+  --scroll-hover: #3a4254;
+  --shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35);
+  --shadow-lg: 0 24px 64px rgba(0, 0, 0, 0.55);
+  --ring: 0 0 0 3px rgba(125, 143, 254, 0.22);
+  /* 暗色下阴影几乎不可见，卡片靠 1px 描边 + 顶部内高光立层级 */
+  --card-ring: inset 0 1px 0 rgba(255, 255, 255, 0.035);
+
+  /* 圆角五档 + 胶囊：小件 6 / 控件 8 / 卡片 10 / 大卡 12 / 弹窗级 16 */
+  --r-sm: 6px;
+  --r-md: 8px;
+  --r-lg: 12px;
+  --r-xl: 16px;
+  --r-pill: 999px;
+  --radius: 10px;
+  --radius-lg: 14px;
+
+  /* 控件高度只有这三档（导航项 38px 走 --nav-h，不算控件） */
+  --ctl-sm: 28px;
+  --ctl-md: 34px;
+  --ctl-lg: 40px;
+  --nav-h: 38px;
+
+  /* 动效：一处定义，全站共用 */
+  --dur: 140ms;
+  --ease: cubic-bezier(0.4, 0, 0.2, 1);
+
+  /* 间距刻度（4 的倍数）：页面级改动一律引用，不再写魔法数字 */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --space-10: 40px;
+  --space-12: 48px;
+
+  /* 字阶：全站只允许这 7 档（12 是下限，1366 屏上再小就糊）。
+     新增样式优先 var(--text-*)，不要写新的 px。 */
+  --text-xs: 12px;
+  --text-sm: 13px;
+  --text-base: 14px;
+  --text-md: 15px;
+  --text-lg: 17px;
+  --text-xl: 20px;
+  --text-2xl: 24px;
+
+  /* 拉丁走自带 Inter Variable，中文按平台落苹方 / 雅黑 */
+  --font-sans: "Inter Variable", "Inter", -apple-system, "Segoe UI",
+    "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans SC",
+    system-ui, sans-serif;
+
+  /* 阅读栏宽：中文舒适行宽 35–45 字，对应 720–780px */
+  --reading-width: 760px;
+  --reading-leading: 1.85;
+}
+
+[data-theme="light"] {
+  color-scheme: light;
+
+  /* 唯一浅色来源：任何第二份 [data-theme="light"] 都会让这里失效（历史上 workspace.css
+     就覆盖过一次，把强调色从靛蓝改成灰蓝、把 accent-soft 从不透明化，别再犯）。 */
+  --bg: #f6f7fa;
+  --panel: #ffffff;
+  --panel-2: #f1f3f7;
+  --border: #e4e7ee;
+  --text: #1a2130;
+  /* 5.5:1（bg）—— 11–12px 的次要文字也过 AA。原 #6e7e96 只有 3.86 */
+  --muted: #5d6575;
+
+  --rail-bg: #f1f3f7;
+  --fill-hover: rgba(17, 24, 39, 0.055);
+  --row-line: #edeff5;
+  --selection: rgba(79, 94, 235, 0.2);
+
+  /* 靛蓝保留饱和（85%），但压到白字 5.0:1；主按钮白字必须达标 */
+  --accent: #4f5eeb;
+  --accent-2: #4350d6;
+  --accent-deep: #414fd0;
+  --accent-soft: rgba(79, 94, 235, 0.08);
+  --accent-border: rgba(79, 94, 235, 0.3);
+
+  --green: #147d4a;
+  --green-soft: rgba(20, 125, 74, 0.08);
+  --green-border: rgba(20, 125, 74, 0.32);
+  --red: #cd3b32;
+  --red-soft: rgba(205, 59, 50, 0.06);
+  --red-border: rgba(205, 59, 50, 0.32);
+  --yellow: #96680c;
+  --yellow-soft: rgba(150, 104, 12, 0.09);
+  --yellow-border: rgba(150, 104, 12, 0.36);
+  --purple: #6f45c4;
+  --purple-soft: rgba(111, 69, 196, 0.07);
+  --purple-border: rgba(111, 69, 196, 0.32);
+  --muted-soft: rgba(102, 112, 133, 0.1);
+
+  --mask: rgba(17, 24, 39, 0.4);
+  --subtle: rgba(17, 24, 39, 0.012);
+  --scroll: #ccd2de;
+  --scroll-hover: #adb8c9;
+  /* 浅色靠真实投影分层：卡片小投影、弹窗大投影 */
+  --shadow: 0 10px 28px rgba(17, 24, 39, 0.09);
+  --shadow-sm: 0 1px 2px rgba(16, 24, 40, 0.06);
+  --shadow-lg: 0 24px 56px rgba(16, 24, 40, 0.16);
+  --ring: 0 0 0 3px rgba(79, 94, 235, 0.16);
+  --card-ring: inset 0 1px 0 rgba(255, 255, 255, 0.9);
+}

@@ -2,7 +2,7 @@ export default function Icon({
   name,
   size = 18,
 }: {
-  name: "library" | "discover" | "assistant" | "tasks" | "settings";
+  name: "library" | "discover" | "assistant" | "tasks" | "notes" | "settings" | "plus" | "refresh";
   size?: number;
 }) {
   const paths = {
@@ -29,12 +29,21 @@ export default function Icon({
         <path d="M9 4V2h6v2M9 10h6M9 14h6M9 18h4" />
       </>
     ),
+    notes: (
+      <>
+        <path d="M5 3h9l5 5v13H5Z" />
+        <path d="M14 3v5h5" />
+        <path d="M8.5 12.5h7M8.5 16h4.5" />
+      </>
+    ),
     settings: (
       <>
         <circle cx="12" cy="12" r="3" />
         <path d="m9 3-1 3-3 1-2 3 2 2-1 3 3 2 3-1 2 3 3-1 1-3 3-1 2-3-2-2 1-3-3-2-3 1-2-3Z" />
       </>
     ),
+    plus: <path d="M12 5v14M5 12h14" />,
+    refresh: <path d="M20 10a8 8 0 1 0 .1 4M20 4v6h-6" />,
   };
   return (
     <svg

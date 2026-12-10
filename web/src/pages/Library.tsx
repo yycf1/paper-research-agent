@@ -1,50 +1,29 @@
 import { createPortal } from "react-dom";
-import { useCallback, useEffect, useRef, useState } from "react";
-import {
-  api,
-  type Paper,
-  type SearchReply,
-  type StatusSummary,
-  type TagsReply,
-  type Job,
-} from "../api";
+import { useEffect, useState } from "react";
+import { api, type Job, type StatusSummary } from "../api";
 import PaperDetail from "../components/PaperDetail";
 import DownloadProgress from "../components/DownloadProgress";
-import { STATUS_ORDER, STATUS_HELP, statusLabel } from "../labels";
-
-const PAGE_SIZE = 200; // 后端单页上限；超出部分用「加载更多」追加
-const SOURCE_LABELS: Record<string, string> = {
-  openalex: "OpenAlex",
-  europepmc: "Europe PMC",
-  arxiv: "arXiv",
-};
-
-type FieldScope = "all" | "title" | "abstract";
-type SortKey = "relevance" | "citations" | "newest";
-
-const FIELD_LABELS: Record<FieldScope, string> = {
-  all: "全部字段",
-  title: "仅标题",
-  abstract: "仅摘要",
-};
-const SORT_LABELS: Record<SortKey, string> = {
-  relevance: "相关度",
-  citations: "引用数",
-  newest: "最新发表",
-};
-
-const ERR_LABELS: Record<string, string> = {
-  "403": "源站拒绝访问",
-  "404": "全文不存在",
-  "401": "需要授权",
-  "429": "请求过频",
-  "500": "源站异常",
-  "502": "源站异常",
-  "503": "源站异常",
-};
+import OnboardingGuide from "../components/OnboardingGuide";
+import Icon from "../components/Icon";
+import { TextPromptModal } from "../components/Modal";
+import GroupChips from "./library/GroupChips";
+import SearchPanel, { type SearchFilters } from "./library/SearchPanel";
+import SearchResultsDialog from "./library/SearchResultsDialog";
+import { useLibraryData } from "./library/useLibraryData";
+import { STATUS_ORDER, STATUS_HELP, STAGE_EXPLANATION, statusLabel } from "../labels";
+import StatusSteps from "../components/StatusSteps";
 
 /** 表格行的错误摘要：原始报错（长 URL + 状态码）收敛为一句话，全文留在 title 提示。 */
 function fmtError(raw: string): string {
+  const ERR_LABELS: Record<string, string> = {
+    "403": "源站拒绝访问",
+    "404": "全文不存在",
+    "401": "需要授权",
+    "429": "请求过频",
+    "500": "源站异常",
+    "502": "源站异常",
+    "503": "源站异常",
+  };
   const m = raw.match(/->\s*HTTP\s+(\d{3})/i);
   if (m) return `${ERR_LABELS[m[1]] ?? "下载失败"}（${m[1]}）`;
   if (/timed?[\s-]?out|timeout/i.test(raw)) return "连接超时";
@@ -62,6 +41,7 @@ export default function Library({
   groupHost,
   onDiscover,
   onResearch,
+  onboard,
 }: {
   summary: StatusSummary | null;
   detailId: string | null;
@@ -72,63 +52,41 @@ export default function Library({
   groupHost?: HTMLElement | null;
   onDiscover?: () => void;
   onResearch?: (ids: string[], compare: boolean) => void;
+  /** 研究准备清单的驱动状态与动作（Workspace 提供）；discover 视图不显示清单。 */
+  onboard?: {
+    hasKey: boolean;
+    askedOnce: boolean;
+    onOpenSettings: () => void;
+    onAsk: () => void;
+  } | null;
 }) {
-  const [papers, setPapers] = useState<Paper[]>([]);
-  const [total, setTotal] = useState(0);
-  const [status, setStatus] = useState("");
-  const [tag, setTag] = useState("");
-  const [untaggedOnly, setUntaggedOnly] = useState(false);
-  const [tagInfo, setTagInfo] = useState<TagsReply | null>(null);
-  const [q, setQ] = useState("");
-  const [qInput, setQInput] = useState("");
-  const [loading, setLoading] = useState(false);
+  const lib = useLibraryData(summary);
+  const {
+    papers, total, loading, err, tagInfo,
+    status, setStatus, tag, setTag, untaggedOnly, setUntaggedOnly,
+    q, qInput, setQInput, load, loadMore, loadTags, knownTitles,
+  } = lib;
 
-  // 检索预览
-  const [searchQuery, setSearchQuery] = useState("");
-  const [sources, setSources] = useState<string[]>(["openalex", "europepmc"]);
+  // 检索预览（发现视图）：结果与运行态在页面层，表单内聚在 SearchPanel
   const [searching, setSearching] = useState(false);
-  const [preview, setPreview] = useState<SearchReply | null>(null);
-  const [selected, setSelected] = useState<Set<string>>(new Set());
-  const [ingestTag, setIngestTag] = useState("");
-  const [ingesting, setIngesting] = useState(false);
+  const [preview, setPreview] = useState<Awaited<ReturnType<typeof api.search>> | null>(null);
+  // 页面级操作错误（检索/入库/上传/批量操作）；列表加载错误在 useLibraryData 里
+  const [errHard, setErrHard] = useState("");
+
   const [downloadJob, setDownloadJob] = useState<Job | null>(null);
   const [downloadPollError, setDownloadPollError] = useState("");
   const [notes, setNotes] = useState<string[]>([]);
   const [uploading, setUploading] = useState(false);
-  const [err, setErr] = useState("");
 
-  // 高级检索（M13）：折叠面板，默认收起保持简单
-  const [showAdvanced, setShowAdvanced] = useState(false);
-  const [yearFrom, setYearFrom] = useState("");
-  const [yearTo, setYearTo] = useState("");
-  const [author, setAuthor] = useState("");
-  const [field, setField] = useState<FieldScope>("all");
-  const [sortKey, setSortKey] = useState<SortKey>("relevance");
-  const [minCitations, setMinCitations] = useState("");
-  const [oaOnly, setOaOnly] = useState(false);
-
-  // 分组管理（M13）
-  const [creatingGroup, setCreatingGroup] = useState(false);
-  const [newGroupName, setNewGroupName] = useState("");
   // 多选归类
   const [checked, setChecked] = useState<Set<string>>(new Set());
-  const [bulkTarget, setBulkTarget] = useState("");
   const [bulkBusy, setBulkBusy] = useState(false);
+  const [newGroupPrompt, setNewGroupPrompt] = useState(false);
   const [deleteTargets, setDeleteTargets] = useState<
     { id: string; title: string }[] | null
   >(null);
   const [deleteProgress, setDeleteProgress] = useState(0);
-  const knownTitles = useRef(new Map<string, string>());
-  const requestVersion = useRef(0);
 
-  const loadTags = useCallback(
-    () =>
-      api
-        .tags()
-        .then(setTagInfo)
-        .catch(() => {}),
-    [],
-  );
   useEffect(() => {
     if (!downloadJob || downloadJob.status !== "running") return;
     const timer = window.setInterval(() => {
@@ -148,147 +106,53 @@ export default function Library({
     return () => window.clearInterval(timer);
   }, [downloadJob, onChanged]);
 
-  const load = useCallback(async () => {
-    const version = ++requestVersion.current;
-    setLoading(true);
-    setErr("");
-    try {
-      const data = await api.papers({
-        status: status || undefined,
-        tag: untaggedOnly ? undefined : tag || undefined,
-        untagged: untaggedOnly || undefined,
-        q: q || undefined,
-        limit: PAGE_SIZE,
-      });
-      if (version !== requestVersion.current) return;
-      data.papers.forEach((p) => knownTitles.current.set(p.source_id, p.title));
-      setPapers(data.papers);
-      setTotal(data.total);
-    } catch (e) {
-      if (version === requestVersion.current) setErr(String(e));
-    } finally {
-      if (version === requestVersion.current) setLoading(false);
-    }
-  }, [status, tag, untaggedOnly, q]);
-
-  useEffect(() => {
-    void load();
-    void loadTags();
-  }, [load, loadTags, summary]);
-
-  // 库内筛选防抖：每个按键一次请求在 200 条 ×  SQLite 上是浪费
-  const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  useEffect(() => {
-    if (debounceRef.current) clearTimeout(debounceRef.current);
-    debounceRef.current = setTimeout(() => setQ(qInput.trim()), 300);
-    return () => {
-      if (debounceRef.current) clearTimeout(debounceRef.current);
-    };
-  }, [qInput]);
-
-  const loadMore = async () => {
-    const version = requestVersion.current;
-    setErr("");
-    try {
-      const data = await api.papers({
-        status: status || undefined,
-        tag: untaggedOnly ? undefined : tag || undefined,
-        untagged: untaggedOnly || undefined,
-        q: q || undefined,
-        limit: PAGE_SIZE,
-        offset: papers.length,
-      });
-      if (version !== requestVersion.current) return;
-      data.papers.forEach((p) => knownTitles.current.set(p.source_id, p.title));
-      setPapers((cur) => [...cur, ...data.papers]);
-    } catch (e) {
-      setErr(String(e));
-    }
-  };
-
-  const toggleSource = (s: string) =>
-    setSources((cur) =>
-      cur.includes(s) ? cur.filter((x) => x !== s) : [...cur, s],
-    );
-
-  const doSearch = async () => {
-    if (!searchQuery.trim() || sources.length === 0) return;
+  const doSearch = async (query: string, filters: SearchFilters) => {
+    if (!query || filters.sources.length === 0) return;
     setSearching(true);
-    setErr("");
+    setErrHard("");
     setNotes([]);
     try {
-      const out = await api.search(searchQuery.trim(), {
-        sources,
-        year_from: yearFrom ? Number(yearFrom) : null,
-        year_to: yearTo ? Number(yearTo) : null,
-        field,
-        author: author.trim(),
-        sort: sortKey,
-        min_citations: minCitations ? Number(minCitations) : null,
-        oa_only: oaOnly,
-      });
+      const out = await api.search(query, filters);
       setPreview(out);
-      setSelected(
-        new Set(
-          out.candidates.filter((c) => !c.duplicate_of).map((c) => c.source_id),
-        ),
-      );
-      setIngestTag(searchQuery.trim());
       setNotes(out.notes);
     } catch (e) {
-      setErr(String(e));
+      setErrHard(String(e));
     } finally {
       setSearching(false);
     }
   };
+  const errAll = err || errHard;
 
-  const toggleCandidate = (sid: string) =>
-    setSelected((cur) => {
-      const next = new Set(cur);
-      if (next.has(sid)) next.delete(sid);
-      else next.add(sid);
-      return next;
-    });
-
-  const doIngest = async (download = false) => {
-    if (!preview) return;
-    setIngesting(true);
-    setErr("");
-    try {
-      const chosen = preview.candidates.filter((c) =>
-        selected.has(c.source_id),
-      );
-      const out = await api.ingest(chosen, ingestTag.trim(), download);
-      if (out.download_job) {
-        setDownloadJob(out.download_job);
-        setDownloadPollError("");
-      } else if (downloadJob?.status !== "running") {
-        setDownloadJob(null);
-        setDownloadPollError("");
-      }
-      setPreview(null);
-      setNotes([
-        `已新增 ${out.ingested} 条文献信息；${out.duplicates} 条与库内记录重复。${download ? out.download_job ? "已提交所选论文的全文下载任务，结果见下方。" : "当前服务仅保存了信息，未提交下载任务；请使用新版服务地址。" : "仅保存信息，尚未下载全文。"}`,
-      ]);
-      // 总是刷新列表：目标分组与当前过滤相同时 setTag 不触发重渲染
-      if (ingestTag.trim() && tag !== ingestTag.trim()) {
-        setUntaggedOnly(false);
-        setTag(ingestTag.trim());
-      } else {
-        await load();
-      }
-      onChanged();
-      loadTags();
-    } catch (e) {
-      setErr(String(e));
-    } finally {
-      setIngesting(false);
+  const onIngested = async (
+    out: Awaited<ReturnType<typeof api.ingest>>,
+    ingestTag: string,
+    download: boolean,
+  ) => {
+    if (out.download_job) {
+      setDownloadJob(out.download_job);
+      setDownloadPollError("");
+    } else if (downloadJob?.status !== "running") {
+      setDownloadJob(null);
+      setDownloadPollError("");
     }
+    setPreview(null);
+    setNotes([
+      `已新增 ${out.ingested} 条文献信息；${out.duplicates} 条与库内记录重复。${download ? out.download_job ? "已提交所选论文的全文下载任务，结果见下方。" : "当前服务仅保存了信息，未提交下载任务；请使用新版服务地址。" : "仅保存信息，尚未下载全文。"}`,
+    ]);
+    // 总是刷新列表：目标分组与当前过滤相同时 setTag 不触发重渲染
+    if (ingestTag && tag !== ingestTag) {
+      setUntaggedOnly(false);
+      setTag(ingestTag);
+    } else {
+      await load();
+    }
+    onChanged();
+    loadTags();
   };
 
   const doUpload = async (file: File) => {
     setUploading(true);
-    setErr("");
+    setErrHard("");
     try {
       const out = await api.upload(file);
       setNotes([
@@ -302,63 +166,22 @@ export default function Library({
       onChanged();
       loadTags();
     } catch (e) {
-      setErr(String(e));
+      setErrHard(String(e));
     } finally {
       setUploading(false);
     }
   };
 
-  // ---- 分组管理（M13）----
-
-  const doCreateGroup = async () => {
-    const name = newGroupName.trim();
-    if (!name) return;
-    setErr("");
-    try {
-      await api.createTag(name);
-      setCreatingGroup(false);
-      setNewGroupName("");
-      loadTags();
-    } catch (e) {
-      setErr(String(e));
-    }
+  const onGroupMutated = (
+    change: { kind: "create" | "rename" | "delete"; name: string; oldName?: string },
+  ) => {
+    if (change.kind === "rename" && change.oldName && tag === change.oldName) setTag(change.name);
+    else if (change.kind === "delete" && tag === change.name) setTag("");
+    else void load();
+    loadTags();
   };
 
-  const doRenameGroup = async (oldName: string) => {
-    const name = window.prompt("重命名分组（组内论文同步更新）：", oldName);
-    if (name == null) return;
-    const trimmed = name.trim();
-    if (!trimmed || trimmed === oldName) return;
-    setErr("");
-    try {
-      await api.renameTag(oldName, trimmed);
-      if (tag === oldName) setTag(trimmed);
-      else void load();
-      loadTags();
-    } catch (e) {
-      setErr(String(e));
-    }
-  };
-
-  const doDeleteGroup = async (name: string, count: number) => {
-    if (
-      !window.confirm(
-        `删除分组「${name}」？\n组内 ${count} 篇论文将回到未分组（论文本身不删）。`,
-      )
-    )
-      return;
-    setErr("");
-    try {
-      await api.deleteTag(name);
-      if (tag === name) setTag("");
-      else void load();
-      loadTags();
-    } catch (e) {
-      setErr(String(e));
-    }
-  };
-
-  // ---- 多选归类（M13）----
+  // ---- 多选归类 ----
 
   const toggleChecked = (sid: string) =>
     setChecked((cur) => {
@@ -381,31 +204,20 @@ export default function Library({
       return new Set([...cur, ...papers.map((p) => p.source_id)]);
     });
 
-  const applyBulk = async (target: string) => {
-    if (checked.size === 0 || !target) return;
+  const applyBulk = async (name: string) => {
+    if (checked.size === 0 || !name) return;
     setBulkBusy(true);
-    setErr("");
+    setErrHard("");
     try {
-      let name = target;
-      if (target === "__new__") {
-        const typed = window.prompt("新分组名称：");
-        if (!typed || !typed.trim()) {
-          setBulkTarget("");
-          return;
-        }
-        name = typed.trim();
-        await api.createTag(name);
-      }
       const out = await api.batchTag([...checked], name);
       setNotes([`已把 ${out.updated} 篇移入分组「${name}」。`]);
       setChecked(new Set());
-      setBulkTarget("");
       setUntaggedOnly(false);
       setTag(name);
       loadTags();
       onChanged();
     } catch (e) {
-      setErr(String(e));
+      setErrHard(String(e));
     } finally {
       setBulkBusy(false);
     }
@@ -414,29 +226,28 @@ export default function Library({
   const removeBulk = async () => {
     if (checked.size === 0) return;
     setBulkBusy(true);
-    setErr("");
+    setErrHard("");
     try {
       const out = await api.batchTag([...checked], null);
       setNotes([`已把 ${out.updated} 篇移出分组。`]);
       setChecked(new Set());
-      setBulkTarget("");
       loadTags();
       load();
       onChanged();
     } catch (e) {
-      setErr(String(e));
+      setErrHard(String(e));
     } finally {
       setBulkBusy(false);
     }
   };
 
   const downloadSelected = async () => {
-    setBulkBusy(true); setErr("");
+    setBulkBusy(true); setErrHard("");
     try {
       setDownloadJob(await api.download([...checked]));
       setDownloadPollError("");
       setNotes(["已提交所选论文的全文下载；不自动解析或调用模型。"]);
-    } catch (e) { setErr(String(e)); }
+    } catch (e) { setErrHard(String(e)); }
     finally { setBulkBusy(false); }
   };
 
@@ -445,7 +256,7 @@ export default function Library({
     const targets = [...deleteTargets];
     setBulkBusy(true);
     setDeleteProgress(0);
-    setErr("");
+    setErrHard("");
     const failed = new Set<string>();
     const errors: string[] = [];
     for (const [index, target] of targets.entries()) {
@@ -471,127 +282,26 @@ export default function Library({
     onChanged();
   };
 
-  const freshCount =
-    preview?.candidates.filter((c) => !c.duplicate_of).length ?? 0;
-  const groups = tagInfo?.tags ?? [];
   const groupPanel = (
-    <div
-      className="lib-groups"
-      onKeyDown={(e) => {
-        if (
-          (e.key === "Enter" || e.key === " ") &&
-          (e.target as HTMLElement).tagName === "SPAN"
-        ) {
-          e.preventDefault();
-          (e.target as HTMLElement).click();
-        }
+    <GroupChips
+      tagInfo={tagInfo}
+      tag={tag}
+      untaggedOnly={untaggedOnly}
+      onSelectAll={() => {
+        setTag("");
+        setUntaggedOnly(false);
       }}
-    >
-      <span className="hint row-label">分组</span>
-      <div className="chips">
-        <span
-          role="button"
-          tabIndex={0}
-          className={`chip ${tag === "" && !untaggedOnly ? "on" : ""}`}
-          onClick={() => {
-            setTag("");
-            setUntaggedOnly(false);
-          }}
-        >
-          不限
-        </span>
-        {groups.slice(0, 12).map((g) => (
-          <span
-            key={g.name}
-            role="button"
-            tabIndex={0}
-            className={`chip ${tag === g.name && !untaggedOnly ? "on" : ""}`}
-            onClick={() => {
-              setUntaggedOnly(false);
-              setTag(g.name);
-            }}
-            title={g.name}
-          >
-            {g.name.length > 18 ? g.name.slice(0, 18) + "…" : g.name} {g.count}
-            <span
-              className="grp-act"
-              title="重命名"
-              onClick={(e) => {
-                e.stopPropagation();
-                doRenameGroup(g.name);
-              }}
-            >
-              ✎
-            </span>
-            <span
-              className="grp-act"
-              title="删除分组（论文回未分组）"
-              onClick={(e) => {
-                e.stopPropagation();
-                doDeleteGroup(g.name, g.count);
-              }}
-            >
-              ✕
-            </span>
-          </span>
-        ))}
-        {(tagInfo?.untagged ?? 0) > 0 && (
-          <span
-            className={`chip ${untaggedOnly ? "on" : ""}`}
-            role="button"
-            tabIndex={0}
-            onClick={() => {
-              setTag("");
-              setUntaggedOnly(true);
-            }}
-            title="检索全量入库等来源不明的论文"
-          >
-            未分组 {tagInfo!.untagged}
-          </span>
-        )}
-        {creatingGroup ? (
-          <span className="chip" onClick={(e) => e.stopPropagation()}>
-            <input
-              autoFocus
-              type="text"
-              placeholder="分组名"
-              value={newGroupName}
-              onChange={(e) => setNewGroupName(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") doCreateGroup();
-                if (e.key === "Escape") setCreatingGroup(false);
-              }}
-              style={{
-                width: 110,
-                border: "none",
-                background: "transparent",
-                outline: "none",
-              }}
-            />
-            <span className="grp-act" title="确定" onClick={doCreateGroup}>
-              ✓
-            </span>
-            <span
-              className="grp-act"
-              title="取消"
-              onClick={() => setCreatingGroup(false)}
-            >
-              ✕
-            </span>
-          </span>
-        ) : (
-          <span
-            className="chip chip-new"
-            role="button"
-            tabIndex={0}
-            style={{ cursor: "pointer" }}
-            onClick={() => setCreatingGroup(true)}
-          >
-            ＋ 新建分组
-          </span>
-        )}
-      </div>
-    </div>
+      onSelectGroup={(name) => {
+        setUntaggedOnly(false);
+        setTag(name);
+      }}
+      onSelectUntagged={() => {
+        setTag("");
+        setUntaggedOnly(true);
+      }}
+      onGroupMutated={onGroupMutated}
+      onError={setErrHard}
+    />
   );
 
   return (
@@ -612,6 +322,7 @@ export default function Library({
             </p>
           </div>
           <div className="heading-actions">
+            {view === "library" && <a className="btn-outline research-demo-entry" href="?demo=research">体验只读示例 ↗</a>}
             <label className="btn-outline upload-btn">
               {uploading ? "导入中…" : "导入文献"}
               <input
@@ -629,11 +340,27 @@ export default function Library({
             </label>
             {view === "library" && (
               <button className="primary" onClick={onDiscover}>
-                ＋ 发现论文
+                <Icon name="plus" size={15} />
+                发现论文
               </button>
             )}
           </div>
         </div>
+        {view === "library" && onboard && (
+          <OnboardingGuide
+            state={{
+              hasKey: onboard.hasKey,
+              totalPapers: summary?.total ?? 0,
+              indexed: (summary?.vector_chunks ?? 0) > 0,
+              askedOnce: onboard.askedOnce,
+              uploading,
+            }}
+            onUpload={(file) => void doUpload(file)}
+            onDiscover={onDiscover}
+            onOpenSettings={onboard.onOpenSettings}
+            onAsk={onboard.onAsk}
+          />
+        )}
         {view === "discover" && (
           <div className="discovery-guide">
             <span>01 搜索主题</span>
@@ -642,128 +369,7 @@ export default function Library({
           </div>
         )}
         {view === "discover" && (
-          <div className="lib-head">
-            <div className="lib-row main">
-              <input
-                type="text"
-                className="lib-search"
-                placeholder="输入主题检索论文，如「图神经网络 推荐系统」…"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                onKeyDown={(e) => e.key === "Enter" && doSearch()}
-              />
-              <button
-                className="primary"
-                disabled={
-                  searching || !searchQuery.trim() || sources.length === 0
-                }
-                onClick={doSearch}
-              >
-                {searching ? "检索中…" : "检索"}
-              </button>
-            </div>
-            <div className="lib-row sub">
-              <span className="hint row-label">来源</span>
-              <div className="chips">
-                {Object.entries(SOURCE_LABELS).map(([key, label]) => (
-                  <span
-                    key={key}
-                    className={`chip ${sources.includes(key) ? "on" : ""}`}
-                    onClick={() => toggleSource(key)}
-                  >
-                    {label}
-                  </span>
-                ))}
-              </div>
-              <span className="flex-spacer" />
-              <button
-                className="ghost sm"
-                onClick={() => setShowAdvanced((v) => !v)}
-                title="作者、标题/摘要限定、排序、引用数与全文过滤"
-              >
-                高级筛选 {showAdvanced ? "▲" : "▼"}
-              </button>
-            </div>
-            {showAdvanced && (
-              <div className="adv-grid">
-                <label className="adv-field">
-                  <span>作者</span>
-                  <input
-                    type="text"
-                    placeholder="如 Yann LeCun"
-                    value={author}
-                    onChange={(e) => setAuthor(e.target.value)}
-                  />
-                </label>
-                <label className="adv-field">
-                  <span>匹配字段</span>
-                  <select
-                    value={field}
-                    onChange={(e) => setField(e.target.value as FieldScope)}
-                  >
-                    {(Object.keys(FIELD_LABELS) as FieldScope[]).map((k) => (
-                      <option key={k} value={k}>
-                        {FIELD_LABELS[k]}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                <label className="adv-field">
-                  <span>排序</span>
-                  <select
-                    value={sortKey}
-                    onChange={(e) => setSortKey(e.target.value as SortKey)}
-                  >
-                    {(Object.keys(SORT_LABELS) as SortKey[]).map((k) => (
-                      <option key={k} value={k}>
-                        {SORT_LABELS[k]}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                <label className="adv-field">
-                  <span>最低被引</span>
-                  <input
-                    type="number"
-                    placeholder="0"
-                    min={0}
-                    value={minCitations}
-                    onChange={(e) => setMinCitations(e.target.value)}
-                  />
-                </label>
-                <label className="adv-field">
-                  <span>发表年份</span>
-                  <div className="adv-year">
-                    <input
-                      type="number"
-                      placeholder="从"
-                      min={1900}
-                      max={2100}
-                      value={yearFrom}
-                      onChange={(e) => setYearFrom(e.target.value)}
-                    />
-                    <i>–</i>
-                    <input
-                      type="number"
-                      placeholder="到"
-                      min={1900}
-                      max={2100}
-                      value={yearTo}
-                      onChange={(e) => setYearTo(e.target.value)}
-                    />
-                  </div>
-                </label>
-                <label className="adv-check">
-                  <input
-                    type="checkbox"
-                    checked={oaOnly}
-                    onChange={(e) => setOaOnly(e.target.checked)}
-                  />
-                  仅有全文候选链接
-                </label>
-              </div>
-            )}
-          </div>
+          <SearchPanel searching={searching} showSamples={!preview} onSearch={(query, filters) => void doSearch(query, filters)} />
         )}
         <div className="lib-filter">
           <div className="library-filter-row">
@@ -787,7 +393,7 @@ export default function Library({
                 }}
               >
                 <option value="">全部分组</option>
-                {groups.map((g) => (
+                {(tagInfo?.tags ?? []).map((g) => (
                   <option key={g.name} value={g.name}>
                     {g.name}（{g.count}）
                   </option>
@@ -796,8 +402,14 @@ export default function Library({
               </select>
             </label>
           </div>
-          <span className="hint filter-label">
-            处理阶段（全库数量，非分组）
+          <span
+            className="hint filter-label"
+            title="数量按整个文献库统计，不随当前分组变化"
+          >
+            处理阶段（全库计数）
+            {summary?.askable !== undefined && (
+              <> · 现在能问答 <strong>{summary.askable}</strong> 篇</>
+            )}
           </span>
           <div className="seg" aria-label="按处理阶段筛选">
             <button
@@ -817,11 +429,12 @@ export default function Library({
               </button>
             ))}
           </div>
-          <p className="stage-explanation">
-            {status
-              ? STATUS_HELP[status]
-              : "文献库既保存待读论文的题录信息，也保存已处理全文；保存信息不等于下载。阶段记录最后完成的步骤，全文列单独显示文件是否已在本地。"}
-          </p>
+          {/* 阶段说明默认收起：三行灰字常驻会把首屏重心压在解释上，
+              而每个 tab 本身已有 title 悬浮提示。 */}
+          <details className="stage-explanation">
+            <summary>这几个阶段是什么意思</summary>
+            <p>{status ? STATUS_HELP[status] : STAGE_EXPLANATION}</p>
+          </details>
         </div>
         {view === "library" &&
           (groupHost ? createPortal(groupPanel, groupHost) : groupPanel)}
@@ -846,18 +459,26 @@ export default function Library({
             {checked.size > 6 && (
               <span className="hint">每次研究最多选择 6 篇</span>
             )}
+            <button
+              disabled={bulkBusy}
+              onClick={() => setNewGroupPrompt(true)}
+              title="移动到新建分组"
+            >
+              移动到新建分组…
+            </button>
             <select
-              value={bulkTarget}
-              onChange={(e) => applyBulk(e.target.value)}
+              value=""
+              onChange={(e) => {
+                if (e.target.value) void applyBulk(e.target.value);
+              }}
               disabled={bulkBusy}
             >
               <option value="">移动到分组…</option>
-              {groups.map((g) => (
+              {(tagInfo?.tags ?? []).map((g) => (
                 <option key={g.name} value={g.name}>
                   {g.name}
                 </option>
               ))}
-              <option value="__new__">＋ 新建分组…</option>
             </select>
             <button
               className="ghost sm"
@@ -889,9 +510,9 @@ export default function Library({
             </button>
           </div>
         )}
-        {(notes.length > 0 || err) && (
+        {(notes.length > 0 || errAll) && (
           <div className="lib-notes">
-            {err && <div className="err">⚠ {err}</div>}
+            {errAll && <div className="err">⚠ {errAll}</div>}
             {notes.map((n, i) => (
               <div key={i} className="hint">
                 · {n}
@@ -933,23 +554,31 @@ export default function Library({
               加载中…
             </div>
           ) : papers.length === 0 ? (
-            <div className="empty-state">
-              <div className="es-icon">📚</div>
-              <div className="es-title">
-                {q || status
-                  ? "没有符合筛选条件的论文"
-                  : untaggedOnly
-                    ? "没有未分组的论文"
-                    : tag
-                      ? "该分组下暂无论文"
-                      : "文献库还是空的"}
+            view === "discover" ? (
+              <div className="empty-state">
+                <div className="es-title">还没有检索结果</div>
+                <div className="es-sub">在上方输入主题（英文学术表述更准），选好来源后点「检索」。</div>
               </div>
-              <div className="es-sub">
-                {q || status || tag || untaggedOnly
-                  ? "当前筛选没有匹配的论文，试着放宽条件。"
-                  : "导入 PDF/DOCX，或到「发现论文」选择资料；进入论文后开始处理与精读。"}
+            ) : q || status || tag || untaggedOnly ? (
+              <div className="empty-state">
+                <div className="es-title">
+                  {q || status
+                    ? "没有符合筛选条件的论文"
+                    : untaggedOnly
+                      ? "没有未分组的论文"
+                      : "该分组下暂无论文"}
+                </div>
+                <div className="es-sub">当前筛选没有匹配的论文，试着放宽条件。</div>
               </div>
-            </div>
+            ) : (
+              <div className="empty-state">
+                <div className="es-title">文献库还是空的</div>
+                <div className="es-sub">
+                  用右上角「导入文献」上传本地 PDF/DOCX，或去「发现论文」按主题检索。
+                  上方的「研究准备清单」会跟着你的进度走。
+                </div>
+              </div>
+            )
           ) : (
             <table className="papers">
               <thead>
@@ -964,7 +593,7 @@ export default function Library({
                     />
                   </th>
                   <th>论文与研究主题（{total} 篇）</th>
-                  <th style={{ width: 112 }}>处理阶段</th>
+                  <th style={{ width: 140 }}>处理阶段</th>
                   <th style={{ width: 56 }}>年份</th>
                   <th style={{ width: 56 }}>被引</th>
                   <th style={{ width: 116 }}>全文文件</th>
@@ -1010,9 +639,10 @@ export default function Library({
                     </td>
                     <td>
                       <span
-                        className={`tag status-${p.status}`}
+                        className={`status-pill status-${p.status}`}
                         title={STATUS_HELP[p.status]}
                       >
+                        <StatusSteps status={p.status} />
                         {statusLabel(p.status)}
                       </span>
                     </td>
@@ -1060,6 +690,7 @@ export default function Library({
             id={detailId}
             onClose={() => onOpenDetail(null)}
             onStartAgent={onStartAgent}
+            onOpenPaper={(sid) => onOpenDetail(sid)}
             onChanged={() => {
               onChanged();
               load();
@@ -1074,6 +705,20 @@ export default function Library({
             </div>
           </div>
         ))}
+
+      {newGroupPrompt && (
+        <TextPromptModal
+          title="新建分组并移入"
+          label={`将为所选 ${checked.size} 篇论文创建分组并归类。`}
+          confirmText="创建并移入"
+          busy={bulkBusy}
+          onCancel={() => setNewGroupPrompt(false)}
+          onConfirm={(name) => {
+            setNewGroupPrompt(false);
+            void applyBulk(name);
+          }}
+        />
+      )}
 
       {deleteTargets && (
         <div className="modal-mask">
@@ -1127,100 +772,12 @@ export default function Library({
       )}
 
       {preview && (
-        <div
-          className={view === "discover" ? "discovery-results" : "modal-mask"}
-          onClick={() => setPreview(null)}
-        >
-          <div
-            className={
-              view === "discover"
-                ? "surface-card discovery-result-card"
-                : "modal"
-            }
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="modal-head">
-              <div>
-                <div className="modal-title">
-                  检索到 {preview.candidates.length} 条候选（新 {freshCount}{" "}
-                  条，库内已有 {preview.candidates.length - freshCount} 条）
-                </div>
-                <div className="hint">
-                  主题：{preview.topics.join(" / ")}
-                  {preview.optimized ? "（已自动优化）" : ""} · 各源候选：
-                  {JSON.stringify(preview.source_hits)}
-                </div>
-              </div>
-              <span className="modal-x" onClick={() => setPreview(null)}>
-                ✕
-              </span>
-            </div>
-            <div className="modal-body">
-              {preview.candidates.map((c) => (
-                <label
-                  key={c.source_id}
-                  className={`cand ${c.duplicate_of ? "dup" : ""}`}
-                >
-                  <input
-                    type="checkbox"
-                    checked={selected.has(c.source_id)}
-                    disabled={ingesting}
-                    onChange={() => toggleCandidate(c.source_id)}
-                  />
-                  <span className="cand-title">
-                    {c.title}
-                    <span className="hint">
-                      {" "}
-                      · {c.source} · {c.year ?? "-"} · 被引 {c.citations ?? "-"}{" "}
-                      · {c.has_pdf ? "提供全文链接（未下载）" : "无全文链接"}
-                    </span>
-                    {c.duplicate_of && (
-                      <span className="tag" style={{ marginLeft: 6 }}>
-                        库内已有，可勾选补全文
-                      </span>
-                    )}
-                  </span>
-                </label>
-              ))}
-            </div>
-            <div className="modal-foot">
-              <span
-                className="chip"
-                onClick={() =>
-                  setSelected(
-                    new Set(
-                      preview.candidates
-                        .filter((c) => !c.duplicate_of)
-                        .map((c) => c.source_id),
-                    ),
-                  )
-                }
-              >
-                全选新的
-              </span>
-              <input
-                type="text"
-                placeholder="收入分组（如：知识图谱调研）"
-                value={ingestTag}
-                onChange={(e) => setIngestTag(e.target.value)}
-                style={{ flex: 1 }}
-              />
-              <button
-                disabled={ingesting || selected.size === 0}
-                onClick={() => void doIngest(false)}
-              >
-                仅保存信息
-              </button>
-              <button
-                className="primary"
-                disabled={ingesting || selected.size === 0}
-                onClick={() => void doIngest(true)}
-              >
-                {ingesting ? "保存中…" : `保存并下载全文（${selected.size}）`}
-              </button>
-            </div>
-          </div>
-        </div>
+        <SearchResultsDialog
+          preview={preview}
+          onClose={() => setPreview(null)}
+          onError={setErrHard}
+          onIngested={(out, ingestTag, download) => void onIngested(out, ingestTag, download)}
+        />
       )}
     </div>
   );

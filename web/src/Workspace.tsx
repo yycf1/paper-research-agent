@@ -1,18 +1,23 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, type SettingsView, type StatusSummary } from "./api";
+import { authApi } from "./auth";
 import Library from "./pages/Library";
 import Assistant from "./pages/Assistant";
 import Tasks from "./pages/Tasks";
 import SettingsModal from "./components/SettingsModal";
+import ChangePasswordModal from "./components/ChangePasswordModal";
+import NotesPanel from "./components/NotesPanel";
+import TaskDock from "./components/TaskDock";
 import Icon from "./components/Icon";
 import { applyTheme } from "./theme";
 
-type Tab = "library" | "discover" | "assistant" | "tasks";
+type Tab = "library" | "discover" | "assistant" | "notes" | "tasks";
 const LABELS: Record<Tab, string> = {
   library: "文献库",
   discover: "发现论文",
   assistant: "研究助手",
-  tasks: "任务记录",
+  notes: "我的笔记",
+  tasks: "任务中心",
 };
 function readLocation(): { tab: Tab; paper: string | null } {
   const params = new URLSearchParams(location.search);
@@ -28,12 +33,15 @@ function readLocation(): { tab: Tab; paper: string | null } {
   };
 }
 
-export default function Workspace() {
+export default function Workspace({ accountRequired = true }: { accountRequired?: boolean }) {
   const [{ tab, paper }, setLocation] = useState(readLocation);
   const [summary, setSummary] = useState<StatusSummary | null>(null);
   const [settings, setSettings] = useState<SettingsView | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [pwdOpen, setPwdOpen] = useState(false);
   const [agentBusy, setAgentBusy] = useState(false);
+  /** 笔记页标题栏的「＋ 写笔记」：计数器自增一次，NotesPanel 收到就打开新编辑器。 */
+  const [noteTick, setNoteTick] = useState(0);
   const [groupHost, setGroupHost] = useState<HTMLDivElement | null>(null);
   const [pendingTask, setPendingTask] = useState<{
     task: string;
@@ -44,12 +52,19 @@ export default function Workspace() {
     compare: boolean;
     key: number;
   } | null>(null);
+  /** 后端不可达时给出显式错误与重试出口，而不是永远停在「正在连接」。 */
+  const [connError, setConnError] = useState("");
+  /** 研究准备清单第 4 步：是否已经提出过至少一次问题（存在研究对话即算）。 */
+  const [askedOnce, setAskedOnce] = useState(false);
   const consumePendingTask = useCallback(() => setPendingTask(null), []);
   const refresh = useCallback(() => {
     api
       .status()
-      .then(setSummary)
-      .catch(() => {});
+      .then((s) => {
+        setSummary(s);
+        setConnError("");
+      })
+      .catch((e) => setConnError(`工作区状态读取失败：${e}`));
   }, []);
   const refreshSettings = useCallback(() => {
     api
@@ -64,6 +79,14 @@ export default function Workspace() {
     refresh();
     refreshSettings();
   }, [refresh, refreshSettings]);
+  // 回到文献库页时刷新一次「是否提问过」：清单第 4 步的打勾不需要实时，
+  // 切页时对齐一次已经足够（首次提问发生在研究助手页）。
+  useEffect(() => {
+    if (tab !== "library") return;
+    api.sessions()
+      .then(r => setAskedOnce(r.sessions.length > 0))
+      .catch(() => {});
+  }, [tab]);
   useEffect(() => {
     const onPop = () => setLocation(readLocation());
     addEventListener("popstate", onPop);
@@ -72,6 +95,7 @@ export default function Workspace() {
   const navigate = (next: Tab, id: string | null = null) => {
     const url = new URL(location.href);
     url.searchParams.set("tab", next === "assistant" ? "chat" : next);
+    url.searchParams.delete("section");
     if (id) url.searchParams.set("paper", id);
     else url.searchParams.delete("paper");
     history.pushState(null, "", url);
@@ -83,11 +107,11 @@ export default function Workspace() {
     navigate("assistant");
   };
   const startResearch = (ids: string[], compare: boolean) => {
-    setResearchScope({ ids, compare, key: Date.now() });
+    setResearchScope(scope => ({ ids, compare, key: (scope?.key ?? 0) + 1 }));
     navigate("assistant");
   };
   return (
-    <div className="workspace">
+    <div className={`workspace${tab === "assistant" ? " research-workspace" : ""}`}>
       <aside className="workspace-rail">
         <a
           className="workspace-brand"
@@ -144,9 +168,16 @@ export default function Workspace() {
             </span>
           </span>
           <span className="hint">
-            {summary
-              ? `${summary.total} 条文献记录 · ${summary.vector_chunks} 索引片段`
-              : "正在连接工作区…"}
+            {connError
+              ? connError
+              : summary
+                ? `${summary.total} 条文献记录 · ${summary.vector_chunks} 索引片段`
+                : "正在连接工作区…"}
+            {connError && (
+              <button className="ghost sm" style={{ marginLeft: 8 }} onClick={refresh}>
+                重试
+              </button>
+            )}
           </span>
         </header>
         {settings && !settings.has_key && (
@@ -167,6 +198,12 @@ export default function Workspace() {
               groupHost={groupHost}
               onDiscover={() => navigate("discover")}
               onResearch={startResearch}
+              onboard={{
+                hasKey: !!settings?.has_key,
+                askedOnce,
+                onOpenSettings: () => setSettingsOpen(true),
+                onAsk: () => navigate("assistant"),
+              }}
             />
           </div>
           <div className={`page ${tab === "discover" ? "" : "off"}`}>
@@ -190,19 +227,41 @@ export default function Workspace() {
               onConsumePendingTask={consumePendingTask}
               researchScope={researchScope}
               onDiscover={() => navigate("discover")}
+              onOpenTasks={() => navigate("tasks")}
             />
+          </div>
+          <div className={`page ${tab === "notes" ? "" : "off"} notes-page`}>
+            <div className="notes-scroll">
+              <div className="workspace-heading">
+                <div>
+                  <span className="eyebrow">MY NOTES</span>
+                  <h1>我的笔记</h1>
+                </div>
+                <div className="heading-actions">
+                  <button className="primary" onClick={() => setNoteTick(t => t + 1)}>
+                    <Icon name="plus" size={15} />
+                    写笔记
+                  </button>
+                </div>
+              </div>
+              <NotesPanel newNoteTick={noteTick} onOpenPaper={openDetail} />
+            </div>
           </div>
           <div className={`page ${tab === "tasks" ? "" : "off"}`}>
             <Tasks active={tab === "tasks"} onOpenDetail={openDetail} />
           </div>
         </main>
+        <TaskDock onOpen={() => navigate("tasks")} />
       </div>
       {settingsOpen && (
         <SettingsModal
           onClose={() => setSettingsOpen(false)}
           onSaved={refreshSettings}
+          onOpenChangePassword={accountRequired ? () => { setSettingsOpen(false); setPwdOpen(true); } : undefined}
+          onLogout={accountRequired ? () => { void authApi.logout().finally(() => window.location.replace("/")); } : undefined}
         />
       )}
+      {pwdOpen && <ChangePasswordModal onClose={() => setPwdOpen(false)} />}
     </div>
   );
 }
