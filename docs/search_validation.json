@@ -1,0 +1,31 @@
+{
+  "total_hits": 4,
+  "source_hits": {
+    "europepmc": 2,
+    "arxiv": 2
+  },
+  "degraded_sources": {
+    "openalex": "OpenAlex HTTP 429: {\"error\":\"Rate limit exceeded\",\"message\":\"Insufficient budget. This request has no API key, so it counts against the fre"
+  },
+  "notes": [
+    "openalex 不可用（OpenAlex HTTP 429: {\"error\":\"Rate limit exceeded\",\"message\":\"Insufficient budget. This request has no API key, so it counts against the fre），已跳过——请检查网络"
+  ],
+  "candidates": [
+    {
+      "source_id": "europepmc:PMC12402265",
+      "title": "A graph neural network recommendation algorithm based on multi-scale attention and contrastive learning."
+    },
+    {
+      "source_id": "europepmc:PMC11315888",
+      "title": "Graph neural network recommendation algorithm based on improved dual tower model."
+    },
+    {
+      "source_id": "arxiv:2310.11562",
+      "title": "RekomGNN: Visualizing, Contextualizing and Evaluating Graph Neural Networks Recommendations"
+    },
+    {
+      "source_id": "arxiv:2009.03455",
+      "title": "Addressing Cold Start in Recommender Systems with Hierarchical Graph Neural Networks"
+    }
+  ]
+}

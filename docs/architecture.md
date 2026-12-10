@@ -10,13 +10,17 @@
 | Web API | `server/app.py`、`server/routes.py` | REST API、前端托管、任务入口 |
 | MCP | `mcp_server.py` | 从同一工具注册表暴露能力与确认交互 |
 | Agent | `agent/loop.py`、`agent/executor.py`、`tools.py` | 决策循环、执行工具、校验参数、回填反馈 |
-| 文献处理 | `services/process.py`、`graph/pipeline.py` | 下载、解析、提取、报告与索引 |
+| 文献处理 | `services/lifecycle.py`（单篇规则）、`services/process.py`（单篇驱动）、`graph/pipeline.py`（批量编排） | 下载、解析、提取、报告与索引 |
 | 检索问答 | `rag/qa.py`、`hybrid.py`、`reranker.py` | 查询改写、召回、融合、重排、证据回答 |
 | 字段证据 | `extraction/evidence.py`、`services/facts.py` | 读取已有事实、候选定位、版本/摘录校验 |
 | 诊断 | `rag/diagnostics.py`、`cli/diagnostics.py` | 标签与语料版本、逐阶段 trace、复核产物绑定 |
 | 持久化 | `library.py`、`chatstore.py`、`server/agent_jobs.py` | 文献账本、对话会话、任务状态与轨迹回读 |
 
 表内 Python 路径除注明外均相对 `src/paper_agent/`。
+
+## 文献处理：单篇规则一处持有
+
+生命周期阶段函数（下载/解析/知识提取/向量索引）收口在 `services/lifecycle.py`，编码全部单篇状态转移规则：解析空结果守卫阈值、解析/知识产物过期降级、experiment.json 未过期即复用、报告缺失或为空的只补报告修复路径（indexed 不降级）、索引的 analyzed→indexed 推进与 abstract 模式不入状态机。CLI 命令、LangGraph 批处理、`process_paper` 单篇驱动各自保留批处理策略（目标筛选、报告粒度、预算/进度），调用同一份规则；数据源注册表唯一持有在 `sources/__init__.py`。
 
 ## Agent：提出调用、执行、回填
 

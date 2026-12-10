@@ -2,11 +2,15 @@
 # 切换 LLM 平台：改 base_url 和 model；API Key 一律放 .env，不写进本文件。
 
 llm:
-  # 默认模型端点；需自行配置密钥与额度。
+  # 默认 OpenAI 兼容对话模型端点；需在 .env 配置 LLM_API_KEY。
+  # 也可切换至其他 OpenAI 兼容平台（如阿里百炼 DashScope、OpenAI 等）或在 Web 设置中覆盖。
   base_url: https://api.siliconflow.cn/v1
   model: deepseek-ai/DeepSeek-V3.2
-  thinking: false  # 演示优先响应速度，结构化提取与问答不消耗额外思考预算
+  thinking: false  # 优先响应速度，结构化提取与问答不消耗额外思考预算
   api_key_env: LLM_API_KEY
+  # 模型上下文窗口（token 数）。Agent 对比结果回填与 token 预算按它自适应；
+  # 换小窗口模型（如 32k）时改成 32768，否则按 128000 保守估计。
+  context_tokens: 128000
 
 embedding:
   # 中英多语嵌入；可用性、上下文与收费以端点实际配置为准。
@@ -33,6 +37,16 @@ pipeline:
   year_from: 2020
   download_budget: 10
 
+# 扫描页兜底：某页没有文本层时可交给独立的本地 OCR HTTP 服务。
+# 默认关闭以保证开箱即用；部署独立 OCR 服务后可改为 enabled: true。
+# 服务不可用时该页记 ocr_error 并降级，不中断整篇解析。数字原生 PDF 不会走到这里。
+ocr:
+  enabled: false
+  base_url: http://127.0.0.1:8010
+  dpi: 150             # 渲染分辨率：越高越准也越慢
+  min_chars: 100       # 文本层字符数低于此值、且整页位图覆盖率 ≥50%，才判为扫描页
+  timeout: 600         # 单页识别超时（秒）
+
 # Agent 护栏：作用域与工具上限强制执行；token 预算在下一轮决策前检查
 agent:
   max_steps: 8            # 工具调用步数熔断（触顶后强制无工具总结）
@@ -52,5 +66,15 @@ reranker:
   base_url: https://api.siliconflow.cn/v1
   model: BAAI/bge-reranker-v2-m3
   api_key_env: LLM_API_KEY
+
+# 费用估算价格表（人民币 / 百万 tokens）。用于「一键处理」前的预估与 CallLedger 记账。
+# 价格随厂商调整，这里只是参考值，请按实际账单改；改完立即对预估生效。
+# 没配的模型回落到 src/paper_agent/pricing.py 里的内置参考价；都查不到时显示「未配置价格」。
+pricing:
+  "qwen3.8-27b": { input: 0.15, output: 1.5 }           # 阿里百炼参考价；免费额度期内实际不扣费
+  "deepseek-ai/DeepSeek-V3.2": { input: 2.0, output: 8.0 }
+  "qwen3.8-max": { input: 2.4, output: 9.6 }
+  "BAAI/bge-m3": { input: 0.5, output: 0.0 }          # embedding 只计输入
+  "BAAI/bge-reranker-v2-m3": { input: 0.5, output: 0.0 }
 
 data_dir: data

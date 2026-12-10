@@ -19,7 +19,7 @@ samples/
 # 本地运行日志
 server*.log
 
-# 个人求职材料、临时验证文件与工具缓存
+# 本地工作文件与工具缓存
 /resume/
 /tmp/
 /compile.pdf
@@ -27,3 +27,8 @@ server*.log
 /.ruff_cache/
 /.codex/
 /.agents/
+/.idea/
+/.workbuddy/
+/.zcode/
+/.deploy-target
+/.backup-*/

@@ -1,0 +1,215 @@
+{
+  "checked_at": "2026-10-10T09:24:23.522525+00:00",
+  "checks": {
+    "health": {
+      "ok": true,
+      "version": "0.1.0"
+    },
+    "status": {
+      "total": 335,
+      "counts": {
+        "discovered": 308,
+        "download_failed": 12,
+        "indexed": 15
+      },
+      "vector_chunks": 1093,
+      "version": "0.1.0"
+    },
+    "frontend": {
+      "status": 200,
+      "title": "个人文献库智能体"
+    },
+    "qa": {
+      "status": 200,
+      "answer": "S-MBRec 实验使用了三个数据集：Beibei、Taobao 和 Yelp [6]。",
+      "sources": [
+        {
+          "n": [
+            1
+          ],
+          "paper_id": "openalex:W4285600332",
+          "title": "Self-supervised Graph Neural Networks for Multi-behavior Recommendation",
+          "section": "1 Introduction behaviors, some works assign diff",
+          "page": 2,
+          "chunks": [
+            {
+              "n": 1,
+              "chunk_id": "openalex:W4285600332::4",
+              "page": 2,
+              "text": "《Self-supervised Graph Neural Networks for Multi-behavior Recommendation》 1 Introduction behaviors, some works assign diff\n\nProceedings of the Thirty-First International Joint Conference on Artiﬁcial Intelligence (IJCAI-22)\n\nmonality of these behaviors, which are also very important          star-style contrastive learning strategy, which constructs\nfor recommendation performances. For example, as shown in         a contrastive view pair for target and each auxiliary be-\nFigure 1(b), there must be differences between items associ-         havior subgraph respectively.\nated with user u3 through target behavior purchase and those                                                                              • The effectiveness of our S-MBRec model is verified on\nassociated with auxiliary behavior add to cart, which leads to                                                                       three real-world datasets, which proves that our model\nuser’s different behaviors towards them. But at the same time,                                                              advances the recommendation performance compared\nthese items are connected to the user u3 through any behavior,                                                               with other baselines.\nso they also have certain commonalities (e.g., identical style\nor price interval) for u3. These commonalities can reflect the"
+            }
+          ]
+        },
+        {
+          "n": [
+            2
+          ],
+          "paper_id": "openalex:W4285600332",
+          "title": "Self-supervised Graph Neural Networks for Multi-behavior Recommendation",
+          "section": "4.3 Ablation Study",
+          "page": 6,
+          "chunks": [
+            {
+              "n": 2,
+              "chunk_id": "openalex:W4285600332::23",
+              "page": 6,
+              "text": "《Self-supervised Graph Neural Networks for Multi-behavior Recommendation》 4.3 Ablation Study\n\nIn order to more fully verify the perfection of our model func-   5  Conclusion\ntion, we conduct the following ablation experiments.                                                               In this work, we propose a novel model named S-MBRec, a\n   Firstly, we explore the impact of auxiliary behavior. In or-                                                              multi-behavior recommendation model that considers the dis-\nder to explore the importance of each auxiliary behavior in                                                              crepancies and commonalities of multiple behaviors from the\nour model, we remove each auxiliary behavior and then test                                                                perspective of two types of tasks, and can cooperate with vari-\nthe experimental results. As shown in Figure 3, taking Beibei                                                         ous types of behavior data to effectively alleviate the problem\nand Yelp datasets as examples, we remove each auxiliary be-                                                               of sparse supervised signals. We conduct comprehensive ex-\nhavior respectively, and the experimental results are signifi-                                                              periments, which show that the proposed method improves\ncantly lower than our complete model. By analyzing the ex-                                                    recommender performance on three datasets.\nperimental result, we find that different auxiliary behaviors\nhave different effects on the prediction results of target behav-\n                                          Acknowledgmentsior. For example, in Beibei dataset, the prediction accuracy of\nremoving add to cart behavior is much lower than that of re-    This work  is supported in part by the National Natural\nmoving view behavior, which shows that add to cart behavior    Science Foundation of China (No. U20B2045, 62192784,\nhas a greater impact on user’s target behavior.                 62172052, 61772082, 62002029, U1936104). It is also sup-\n  Secondly, we explore the importance of the two tasks in    ported in part by The Fundamental Research Funds for the\nour model. We remove them respectively, and then compare    Central Universities 2021RC28.\nthe experimental results. As shown in Figure 4, taking Beibei\nand Yelp datasets as examples, we find that the experimental\nresults decrease more significantly after removing the super-\nvised task. So we can conclude that two tasks both play im-\n\n2057"
+            }
+          ]
+        },
+        {
+          "n": [
+            3
+          ],
+          "paper_id": "openalex:W4285600332",
+          "title": "Self-supervised Graph Neural Networks for Multi-behavior Recommendation",
+          "section": "4.4 Hyper-parameter Study",
+          "page": 6,
+          "chunks": [
+            {
+              "n": 3,
+              "chunk_id": "openalex:W4285600332::21",
+              "page": 6,
+              "text": "《Self-supervised Graph Neural Networks for Multi-behavior Recommendation》 4.4 Hyper-parameter Study\n\nAs our model jointly optimizes the supervised and self-\n                                                             supervised tasks with hyperparameter λ in Eq. (13), we first\n                                                             explore the effect of λ on the model performance. More-\n               (a) λ                              (b) τ\n                                                                   over, we analyze the influence of temperature coefficient\n                                                            τ in Eq. (11). The changing trend of the two parameters is\n  Figure 5: Impact of λ and τ to our model under three datasets. shown in Figure 5. Firstly, we tune λ in {0. 05, 0. 1, 0. 2, 0. 3, 0. 5, 1. 0}, and then\ntently outperforms all the baselines. The average improve-    check the corresponding results. As can be seen in Fig-\nment of our model to the second best result is approximately    ure 5(a), when λ ≤0. 1, the experimental results are obvi-\n14. 1% on Beibei dataset, 20% on Taobao dataset and 15. 4%    ously not satisfactory, which is because the proportion of self-\non Yelp dataset. The biggest difference between S-MBRec    supervised task is relatively small, and its role can be ignored. and baseline model is that we not only need to distinguish the    With λ increasing from 0. 1 to 0. 2, it can be seen that the ex-\nimportances of different behaviors, but also improve the simi-    perimental results are greatly improved, which shows that the\nlarity of node representation under target and auxiliary behav-    proportion of the two tasks is gradually reasonable. When\nior subgraphs, So we consider that capturing the commonali-   λ ≥0. 2, the experimental results show a decreasing trend,\nties between target and auxiliary behaviors can improve the    which shows that the proportion of self-supervised task is too\neffect of recommendation. At the same time, all baseline     large, reducing the impact of the traditional supervised task. In\nmodels are trained based on supervised tasks, which are lim-    conclusion, the two tasks play different roles in our model, in\nited by the problem of sparse supervision signals. So it can    which the proportion of supervised task is larger. be concluded that our model can well alleviate this problem      Next, we analyze how the experimental results change with\nwith the introduction of star-style self-supervised task among     different parameter τ in eq. (11). τ controls the smoothness of\nmultiple behaviors. embedding similarity in eq. (11). We perform experiments on\n  Secondly,  muti-behavior models  generally outperform     three datasets and tune it in {0. 05, 0. 1, 0. 2, 0. 5, 0. 8, 1. 0}. As\nsingle-behavior models, which fully reflects that adding aux-    can be seen in Figure 5(b), As τ gets closer to 0. 1, the exper-\niliary behavior enriches semantics and has positive effects    imental results gradually improve. When τ is larger than 0. 1,\non predicting target behavior."
+            }
+          ]
+        },
+        {
+          "n": [
+            4,
+            5,
+            6
+          ],
+          "paper_id": "openalex:W4285600332",
+          "title": "Self-supervised Graph Neural Networks for Multi-behavior Recommendation",
+          "section": "3.5 Star-style Self-supervised Task",
+          "page": 5,
+          "chunks": [
+            {
+              "n": 4,
+              "chunk_id": "openalex:W4285600332::17",
+              "page": 5,
+              "text": "《Self-supervised Graph Neural Networks for Multi-behavior Recommendation》 3.5 Star-style Self-supervised Task\n\nProceedings of the Thirty-First International Joint Conference on Artiﬁcial Intelligence (IJCAI-22)\n\nSingle-Behavior Models               Multi-Behavior Models       Our Model\n  Dataset    Metric   NCF  NGCF ENMF  LightGCN NMTR EHCF RGCN MB-GMN  S-MBRec\n          Recall@10   0.0251  0.0389  0.0377    0.0452     0.0462   0.0459  0.0480    0.0497      0.0529\n          Recall@40   0.0554  0.0754  0.0633    0.1211     0.1366   0.1271  0.1263    0.1498      0.1647\n  Beibei   Recall@80   0.0641  0.0933  0.0812    0.1939     0.1992   0.1923  0.1912    0.2017      0.2740\n       NDCG@10  0.0117  0.0121  0.0109    0.0127     0.0129   0.0134  0.0123    0.0139      0.0148\n       NDCG@40  0.0164  0.0154  0.0171    0.0187     0.0193   0.0214  0.0226    0.0397      0.0429\n       NDCG@80  0.0228  0.0206  0.0312    0.0334     0.0423   0.0439  0.0443    0.0465      0.0615\n          Recall@10   0.0141  0.0219  0.0198    0.3177     0.0369   0.0295  0.0372    0.0438      0.0608\n          Recall@40   0.0204  0.0297  0.0224    0.0405     0.0487   0.0599  0.0706    0.0873      0.1027\n Taobao  Recall@80   0.0311  0.0763  0.0459    0.0795     0.0983   0.1030  0.1527    0.1559      0.1647\n       NDCG@10  0.0094  0.0105  0.0129    0.0216     0.0237   0.0284  0.0214    0.0326      0.0391\n       NDCG@40  0.0141  0.0162  0.0226    0.0287     0.0305   0.0374  0.0304    0.0398      0.0464\n       NDCG@80  0.0196  0.0206  0.0248    0.0265     0.0336   0.0390  0.0448    0.0476      0.0583\n          Recall@10   0.0114  0.0175  0.0163    0.0148     0.0197   0.0186  0.0205    0.0243      0.0259\n          Recall@40   0.0375  0.0398  0.0407    0.0676     0.0724   0.0705  0.0843    0.0879      0.1135\n   Yelp    Recall@80   0.0498  0.0604  0.0535    0.0823     0.0634   0.0980  0.1090    0.1398      0.1548\n       NDCG@10  0.0044  0.0095  0.0102    0.0178     0.0190   0.0164  0.0214    0.0273      0.0287\n       NDCG@40  0.0141  0.0162  0.0126    0.0187     0.0305   0.0294  0.0204    0.0248      0.0337\n       NDCG@80  0.0164  0.0216  0.0227    0.0235     0.0354   0.0342  0.0398    0.0416      0.0438\n\nTable 2: Overall model performance on Beibei, Taobao and Yelp datasets, with the metrics of Recall@K and NDCG@K (K=10, 40, 80).\n\n(a) Beibei                          (b) Yelp                               (a) Beibei                          (b) Yelp\n\nFigure 3: The result comparison of removing different auxiliary be-     Figure 4: The result comparison of removing different tasks. (Take\nhaviors. (Take Beibei and Yelp datasets as examples, and the evalu-     Beibei and Yelp datasets as examples, and the evaluation index is\nation index is Recall@80.)                                     Recall@80.  St represents supervised task.  Sst represents self-\n                                                                    supervised task.)"
+            },
+            {
+              "n": 5,
+              "chunk_id": "openalex:W4285600332::18",
+              "page": 5,
+              "text": "《Self-supervised Graph Neural Networks for Multi-behavior Recommendation》 3.5 Star-style Self-supervised Task\n\n(Take\nhaviors.(Take Beibei and Yelp datasets as examples, and the evalu-     Beibei and Yelp datasets as examples, and the evaluation index is\nation index is Recall@80.)                                     Recall@80.St represents supervised task.Sst represents self-\n                                                                    supervised task.)\n\nBaseline.  We compare S-MBRec with several state-of-the-\nart methods.The baseline can be divided into two categories:    optimizer with learning rate of 1e−4. The training batch-size\nsingle-behavior models and multi-behavior models.  The     is selected from {1024, 2048, 4096, 6114}. The embedding\nsingle-behavior models include: NCF [He et  al., 2017],   dim is searched from {64, 128, 256, 512}. The task weight\nNGCF [Wang et al., 2019], ENMF [Chen et al., 2020a],    parameter λ  is  searched  from  {0.05, 0.1, 0.2, 0.5, 1.0},\nLightGCN [He et al., 2020]. The multi-behavior models in-    and L2 regularization coefficient is selected in ranges of\nclude: NMTR [Gao et al., 2019], EHCF [Chen et al., 2020b],    {0.05, 0.1, 0.2, 0.5, 1.0}.  The temperature coefficient τ  is\nRGCN [Schlichtkrull et al., 2018], MB-GMN [Xia et al.,    searched in {0.1, 0.2, 0.5, 1.0}.\n2021b]."
+            },
+            {
+              "n": 6,
+              "chunk_id": "openalex:W4285600332::15",
+              "page": 4,
+              "text": "《Self-supervised Graph Neural Networks for Multi-behavior Recommendation》 3.5 Star-style Self-supervised Task\n\nSo we intro-    and µ are hyperparameters to control the proportion of self-\nduce point-wise mutual information (PMI) [Yao et al., 2019]    supervised task and L2 regularization, respectively.to calculate the similarity between two users (or items) under\ntarget behavior. PMI of users is calculated as below         4  Experimental Results and Analysis\n                                 p(u, u′)                     In this section, we will test the effectiveness of our proposed\n                                                    model on real-world datasets and compare it with other ex-          PMI(u, u′) = log p(u)p(u′),             (8)\n                                                                       isting advanced models. Finally, we conduct a series of para-\n                                                              metric and ablation study to analyze of our model. |I(u)|\n                    p(u) =           ,                    (9)\n                                     |I|                          4. 1  Experimental Settings\n                                                          DataSet. In order to evaluate the superior performance of\n                           |I(u) ∩I(u′)|                 S-MBRec, we verify the effect of our model on three real-\n                p(u, u′) =                      ,            (10)    world datasets: Beibei 1 [Xia et al. , 2021b], Taobao 2 [Xia\n                                      |I|                                                           3                                                                         et al. , 2021b] and Yelp  [Xia et al. , 2021a]. We describe the\nwhere I(u) is the item set associated with user u, and I(u) ∩    data details as below,\nI(u′) denotes the item set associated with both users u and        • Beibei. There are three behaviors in this dataset, includ-\nu′. In this way, the similarity of any two users under target         ing view, add to cart and purchase, and purchase is the\nbehavior can be calculated. On the basis of retaining the tradi-          target behavior. tional positive pairs selection scheme, we stipulate that users\n                                                                              • Taobao. There are three behaviors in this dataset, in-whose similarity is higher than a threshold t can also be used\n                                                                  cluding click, add to cart and purchase, and purchase isas a positive pair. The PMI calculation method of the items is\n                                                                     the target behavior. consistent with that of the users. For the selection of negative\nexamples, we adopt the strategy of random selection. • Yelp. There are four behaviors in this dataset, including\n  After finding the positive and negative examples, we adopt            tip, dislike, neutral and like, and like is the target behav-\nthe contrastive  loss, InfoNCE [Gutmann and Hyv¨arinen,            ior."
+            }
+          ]
+        },
+        {
+          "n": [
+            7
+          ],
+          "paper_id": "openalex:W4285600332",
+          "title": "Self-supervised Graph Neural Networks for Multi-behavior Recommendation",
+          "section": "4.2 Overall Performance",
+          "page": 5,
+          "chunks": [
+            {
+              "n": 7,
+              "chunk_id": "openalex:W4285600332::19",
+              "page": 5,
+              "text": "《Self-supervised Graph Neural Networks for Multi-behavior Recommendation》 4.2 Overall Performance\n\nEvaluation Metrics.  In order to fully evaluate the effec-\n                                        We conduct a large number of experiments and recorded thetiveness of our model, we adopt two representative evalua-\n                                                            experimental results, which are shown in Table 2. In ordertion metrics in the field of recommendation: Recall@K and\n                                                                   to fully evaluate the results, we take N=10, 40 and 80 re-NDCG@K [Krichene and Rendle, 2020].\n                                                                 spectively in experiment. From Table 2, we summarize the\nParameters  Settings.  Our S-MBRec model  is  imple-    following observations:\nmented in Pytorch. The model is optimized by the Adam        Firstly, Table 2 shows that our model S-MBRec consis-\n\n2056"
+            }
+          ]
+        },
+        {
+          "n": [
+            8
+          ],
+          "paper_id": "openalex:W4285600332",
+          "title": "Self-supervised Graph Neural Networks for Multi-behavior Recommendation",
+          "section": "Abstract",
+          "page": 1,
+          "chunks": [
+            {
+              "n": 8,
+              "chunk_id": "openalex:W4285600332::1",
+              "page": 1,
+              "text": "《Self-supervised Graph Neural Networks for Multi-behavior Recommendation》 Abstract\n\nTraditional recommendation usually focuses on uti-\n     lizing only one target user behavior (e. g. , purchase)\n     but ignoring other auxiliary behaviors (e. g. , click,\n    add to cart). Early efforts of multi-behavior rec-\n    ommendation often emphasize the differences be-\n    tween multiple behaviors, i. e. , they aim to extract\n     useful information by distinguishing different be-\n     haviors. However, the commonality between them,\n    which reflects user’s common preference for items                             (a)                             (b)\n     associated with different behaviors, is largely ig-\n     nored. Meanwhile, the multi-behavior recommen-          Figure 1:  Examples of single-behavior and multi-behavior in e-\n     dation still severely suffers from limited supervi-        commerce scene. (a) is single-behavior and (b) is multi-behavior. sion signal issue. In this paper, we propose a        The red line indicates purchase behavior, the blue line indicates\n     novel self-supervised graph collaborative filtering           click behavior, and the green line indicates add to cart behavior. model for multi-behavior recommendation named\n    S-MBRec. Specifically, for each behavior, we ex-\n                                                               building recommendation model. However, in the real scene,     ecute the GCNs to learn the user and item em-\n                                                               user behavior is usually more than one type. For example, as     beddings. Then we design a supervised task, dis-\n                                                   shown in Figure 1(b), in addition to purchase behavior, click     tinguishing the importance of different behaviors,\n                                                      and add to cart can also reflect users’ preferences to a certain     to capture the differences between embeddings. extent. We usually consider the purchase behavior as target    Meanwhile, we propose a  star-style contrastive\n                                                            behavior and other types of behaviors as auxiliary behaviors. learning task to capture the embedding common-\n                                                               Recently, more and more works realize that only utilizing pur-      ality between target and auxiliary behaviors, so as\n                                                           chase behavior is distant from satisfactory, and the auxiliary     to alleviate the sparsity of supervision signal, re-\n                                                            behavior holds great potential to help predict target behavior    duce the redundancy among auxiliary behavior, and\n                                                    [Gao et al. , 2019]. extract the most critical information. Finally, we\n                                                                 In order to take full advantage of these various types of     jointly optimize the above two tasks."
+            }
+          ]
+        }
+      ]
+    },
+    "refusal": {
+      "status": 200,
+      "answer": "论文库中的内容未提及：检索到的证据相关性不足，无法可靠回答。",
+      "sources": []
+    },
+    "agent_submit": {
+      "status": "running",
+      "id": "8188119b95c7",
+      "task": "调用 compare_papers，对比 openalex:W4285600332 与 openalex:W2985331920 的研究目标和数据集，基于返回证据给出简短中文对比并标注出处。不要检索新论文、不要入库、不要运行代码。",
+      "pending_confirm": null,
+      "answer": "",
+      "stopped_reason": "",
+      "usage": {},
+      "error": "",
+      "step_count": 0,
+      "anchor": ""
+    },
+    "agent": {
+      "id": "8188119b95c7",
+      "task": "调用 compare_papers，对比 openalex:W4285600332 与 openalex:W2985331920 的研究目标和数据集，基于返回证据给出简短中文对比并标注出处。不要检索新论文、不要入库、不要运行代码。",
+      "status": "done",
+      "pending_confirm": null,
+      "answer": "基于收集到的证据，我现在可以给出两篇论文的研究目标和数据集的对比分析：\n\n## 研究目标对比\n\n### 论文1：openalex:W4285600332 \"Self-supervised Graph Neural Networks for Multi-behavior Recommendation\"\n**研究目标**：提出一种新型的自监督图协同过滤模型S-MBRec，用于多行为推荐，旨在同时捕捉不同行为间的差异性和共性，并缓解监督信号稀疏问题。（证据来源：章节\"4.3 Ablation Study\"，第7页）\n\n### 论文2：openalex:W2985331920 \"Graph convolutional networks: a comprehensive review\"\n**研究目标**：对图卷积网络这一新兴领域进行全面综述，按卷积类型和应用领域对现有模型进行分类。（证据来源：章节\"开篇\"，第1页）\n\n**对比分析**：\n- **类型差异**：论文1是原创性研究论文，提出新的模型和方法；论文2是综述性论文，对现有研究进行系统梳理和分类。\n- **研究性质**：论文1聚焦于解决多行为推荐中的具体问题（差异性与共性捕捉、监督信号稀疏）；论文2关注整个图卷积网络领域的知识整理和系统化。\n- **创新性**：论文1提出创新模型S-MBRec；论文2不提出新模型，而是对现有工作进行分类和分析。\n\n## 数据集对比\n\n### 论文1：openalex:W4285600332\n**数据集**：\n1. **Beibei**：包含三种行为（浏览、加入购物车、购买），购买是目标行为（证据来源：章节\"3.5 Star-style Self-supervised Task\"，第4页）\n2. **Taobao**：包含三种行为（点击、加入购物车、购买），购买是目标行为（证据来源：章节\"3.5 Star-style Self-supervised Task\"，第4页）\n3. **Yelp**：包含四种行为（提示、不喜欢、中立、喜欢），喜欢是目标行为（证据来源：章节\"3.5 Star-style Self-supervised Task\"，第4页）\n\n**数据划分**：随机选择两条目标行为关联作为验证和测试数据，其余用于训练（证据来源：章节\"4.3 Ablation Study\"，第7页）\n\n### 论文2：openalex:W2985331920\n**数据集**：**证据不足**。该综述论文在提供的证据中没有提及具体的数据集信息。作为综述论文，它主要讨论理论框架、模型分类和应用领域，而不是基于特定数据集的实验研究。\n\n**对比分析**：\n- **数据使用目的**：论文1使用三个真实世界数据集（Beibei、Taobao、Yelp）进行实验验证；论文2作为综述，不进行具体实验，因此没有列出实验数据集。\n- **数据性质**：论文1的数据集都是多行为推荐场景，包含用户与物品的多种交互行为；论文2的证据中没有涉及具体数据集信息。\n- **实验验证**：论文1有详细的实验设置和结果对比（如Table 2中的性能指标）；论文2主要进行理论分析和分类讨论。\n\n## 总结\n这两篇论文在研究类型和目标上存在根本差异：一篇是提出新模型的应用研究，另一篇是领域综述。数据集方面，只有应用研究论文提供了具体的实验数据集信息，而综述论文主要关注理论框架和模型分类，不涉及具体实验数据。\n\n**建议下一步**：如果您想深入了解多行为推荐的具体技术，可以进一步分析论文1的模型架构和实验结果；如果您想了解图卷积网络的整体发展脉络，可以阅读论文2的完整综述内容。",
+      "stopped_reason": "final",
+      "usage": {
+        "prompt": 21130,
+        "completion": 1001
+      },
+      "error": "",
+      "step_count": 2,
+      "anchor": "",
+      "steps": [
+        {
+          "step": 1,
+          "tool": "compare_papers",
+          "arguments": {
+            "topic": "research objectives goals aim purpose",
+            "paper_ids": [
+              "openalex:W4285600332",
+              "openalex:W2985331920"
+            ],
+            "k_per_paper": 3
+          },
+          "status": "ok",
+          "detail": "{\"topic\": \"research objectives goals aim purpose\", \"papers\": [{\"paper_id\": \"open",
+          "duration_ms": 7023
+        },
+        {
+          "step": 2,
+          "tool": "compare_papers",
+          "arguments": {
+            "topic": "datasets data experimental evaluation benchmark",
+            "paper_ids": [
+              "openalex:W4285600332",
+              "openalex:W2985331920"
+            ],
+            "k_per_paper": 3
+          },
+          "status": "ok",
+          "detail": "{\"topic\": \"datasets data experimental evaluation benchmark\", \"papers\": [{\"paper_",
+          "duration_ms": 7122
+        }
+      ],
+      "live": true
+    },
+    "sse": {
+      "status": 200,
+      "snapshot": true,
+      "end": true
+    }
+  }
+}

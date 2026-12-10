@@ -1,0 +1,43 @@
+{
+  "source_id": "local:本地测试论文-6a5d0e9f",
+  "title": "基于图神经网络的药物相互作用预测研究",
+  "stages": [
+    {
+      "stage": "download",
+      "label": "下载全文",
+      "status": "skipped",
+      "detail": "已有原文，跳过",
+      "duration_ms": 0
+    },
+    {
+      "stage": "parse",
+      "label": "解析文本",
+      "status": "ok",
+      "detail": "170 字符",
+      "duration_ms": 61
+    },
+    {
+      "stage": "experiment",
+      "label": "提取实验结构",
+      "status": "ok",
+      "detail": "experiment.json",
+      "duration_ms": 16406
+    },
+    {
+      "stage": "report",
+      "label": "生成精读报告",
+      "status": "ok",
+      "detail": "report.md",
+      "duration_ms": 5738
+    },
+    {
+      "stage": "index",
+      "label": "向量索引",
+      "status": "ok",
+      "detail": "4 块",
+      "duration_ms": 3369
+    }
+  ],
+  "final_status": "indexed",
+  "vector_chunks": 4
+}

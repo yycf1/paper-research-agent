@@ -2,7 +2,7 @@
 
 先查看 [README](README.md)、[架构说明](docs/architecture.md) 和 [验证边界](docs/validation.md)。功能建议请描述实际任务、当前限制及期望结果。
 
-提交问题时提供：操作步骤或命令、Python/Node/系统版本、预期与实际行为、脱敏日志。不要附 API Key、`.env`、本地数据库、个人简历或无权公开的文献全文。
+提交问题时提供：操作步骤或命令、Python/Node/系统版本、预期与实际行为、脱敏日志。不要附 API Key、`.env`、本地数据库或无权公开的文献全文。
 
 ## 开发验证
 
