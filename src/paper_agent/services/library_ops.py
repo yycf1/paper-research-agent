@@ -28,6 +28,48 @@ class CleanupPending(RuntimeError):
     pass
 
 
+_DOI_RE = re.compile(r"\b(10\.\d{4,9}/[^\s\"'<>\[\]，。；）)]+)")
+_PUNCT_SUB = re.compile(r"[^\w\s]+", re.UNICODE)
+
+
+def fulltext_mismatch_warning(path: Path, rec: PaperRecord) -> str | None:
+    """弱校验上传文件与本条题录是否同一篇论文；返回警告文案或 None。
+
+    只在「有明确的不一致信号」时警告，匹配不到不等于传错（预印本常无 DOI、
+    扫描首页文本可能乱）：题录 DOI 存在而文中出现的是别的 DOI 是强信号；
+    否则退回标题词重合度。校验只提示、不拦截——最终决定权在用户。
+    """
+    if path.suffix.lower() != ".pdf":
+        return None  # DOCX 首页文本结构弱、误报率高，不比对
+    try:
+        import pymupdf
+
+        with pymupdf.open(path) as doc:
+            text = "\n".join(page.get_text() for page in list(doc)[:3])
+    except Exception:
+        return None  # 可读性由 validate_document 保证；这里是防御，失败不拦上传
+    if not text.strip():
+        return None
+    low = _PUNCT_SUB.sub(" ", text.lower())
+    found = {d.rstrip(".,;") for d in _DOI_RE.findall(text)}
+    doi = (rec.paper.doi or "").lower().strip()
+    if doi and found:
+        if doi in found:
+            return None  # DOI 命中：同一篇的强信号
+        other = sorted(found)[0]
+        return (f"未在文件中找到本条题录的 DOI（{rec.paper.doi}），"
+                f"但发现了其他 DOI（{other}）——可能不是同一篇论文，请核对")
+    from paper_agent.models import normalize_title
+
+    tokens = [t for t in normalize_title(rec.paper.title).split() if len(t) > 2]
+    if not tokens:
+        return None
+    overlap = sum(1 for t in tokens if t in low) / len(tokens)
+    if overlap < 0.4:
+        return "文件前几页与本条题录的标题重合度低，可能不是同一篇论文；若确认无误可继续使用"
+    return None
+
+
 def validate_document(path: Path) -> None:
     if path.suffix.lower() not in SUPPORTED_SUFFIXES:
         raise UnsupportedFormat("仅支持 PDF/DOCX 文件")
@@ -78,6 +120,8 @@ def attach_fulltext(path: Path, sid: str, *, cfg: dict, lib: Library, replace_ex
         finally:
             temporary.unlink(missing_ok=True)
         lib.set_status(sid, "downloaded", pdf_path=str(dest), error=None)
+        # 手动补充成功：清下载失败账（次数/原因代码），「需手动补充」判定随之解除
+        lib.reset_download_counters(sid)
         return lib.get(sid)
 
 

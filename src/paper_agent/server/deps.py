@@ -25,7 +25,13 @@ from paper_agent.rag.vectorstore import VectorStore
 from paper_agent.services.acquisition import download_selected_papers
 from paper_agent.services.assistant import handle_message, suggest_directions
 from paper_agent.services.comparison import run_compare
-from paper_agent.services.library_ops import attach_fulltext, delete_paper, import_local_file
+from paper_agent.services.download_policy import cooldown_remaining, needs_manual_supplement
+from paper_agent.services.library_ops import (
+    attach_fulltext,
+    delete_paper,
+    fulltext_mismatch_warning,
+    import_local_file,
+)
 from paper_agent.services.process import process_paper
 from paper_agent.services.repro import generate_repro_plan
 from paper_agent.services.search import ingest_papers, search_sources
@@ -76,7 +82,11 @@ def paper_to_dict(p: Paper) -> dict:
 def record_to_dict(rec: PaperRecord, *, with_abstract: bool = False) -> dict:
     out = paper_to_dict(rec.paper)
     out["abstract"] = rec.paper.abstract if with_abstract else ""
+    manual, manual_reason = needs_manual_supplement(rec)
     out.update({"status": rec.status, "error": rec.error, "added_at": rec.added_at, "tag": rec.tag,
                 "has_local_file": bool(rec.pdf_path and Path(rec.pdf_path).is_file()),
-                "local_file_type": Path(rec.pdf_path).suffix.lower().lstrip(".") if rec.pdf_path else None})
+                "local_file_type": Path(rec.pdf_path).suffix.lower().lstrip(".") if rec.pdf_path else None,
+                "needs_manual": manual, "manual_reason": manual_reason,
+                "download_attempts": rec.download_attempts,
+                "cooldown_seconds": int(cooldown_remaining(rec).total_seconds())})
     return out

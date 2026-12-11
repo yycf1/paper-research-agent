@@ -1834,6 +1834,34 @@ a.cand-title:hover { color: var(--accent-2); border-bottom-color: var(--accent-b
 .link-sm { font-size: 12px; color: var(--accent-2); }
 .fulltext-progress { margin-top: var(--space-2); }
 
+/* 「需手动补充」引导：列表行提示、详情页横幅、上传弱校验警告 */
+.paper-manual {
+  margin-top: 2px;
+  font-size: 12px;
+  color: var(--warn, #b8860b);
+}
+.manual-banner {
+  margin-top: var(--space-2);
+  padding: 8px 12px;
+  border: 1px dashed var(--warn, #b8860b);
+  border-radius: var(--radius);
+  font-size: 12.5px;
+  line-height: 1.7;
+  color: var(--warn, #b8860b);
+  background: color-mix(in srgb, var(--warn, #b8860b) 7%, transparent);
+}
+.upload-warn {
+  margin-top: var(--space-2);
+  padding: 8px 12px;
+  border-radius: var(--radius);
+  font-size: 12.5px;
+  line-height: 1.7;
+  border: 1px solid var(--warn, #b8860b);
+  background: color-mix(in srgb, var(--warn, #b8860b) 9%, transparent);
+}
+.manual-link { display: inline-block; margin-top: 2px; padding: 0; border: 0; background: none; cursor: pointer; }
+.library-view .lib-filter .seg-item.manual-chip { border-style: dashed; }
+
 /* ---------- 5. 正文：C 方案的阅读参数（不换字体，中文衬线在 Windows 上参差） ---------- */
 /* 详情页正文：卡片宽度已经由 --reading-width 推导，块级子元素直接铺满卡片即可，
    不再需要「每个子元素各自限宽再居中」那套补丁（那套是为了让正文在过宽的卡片里居中）。 */

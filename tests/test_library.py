@@ -174,3 +174,62 @@ def test_set_tag_many_batch(tmp_path):
     out = lib.set_tag_many(["openalex:W1", "openalex:W2"], None)
     assert out["updated"] == 2
     assert lib.get("openalex:W1").tag == ""
+
+
+def _legacy_schema_db(path: Path) -> None:
+    """构造 M30 之前的老库：没有失败账三列。"""
+    import sqlite3
+
+    conn = sqlite3.connect(path)
+    conn.executescript(
+        """
+        CREATE TABLE papers (
+            source_id TEXT PRIMARY KEY, title TEXT NOT NULL, norm_title TEXT NOT NULL,
+            authors TEXT NOT NULL DEFAULT '[]', abstract TEXT NOT NULL DEFAULT '',
+            year INTEGER, doi TEXT, citations INTEGER, pdf_urls TEXT NOT NULL DEFAULT '[]',
+            landing_page TEXT, source TEXT NOT NULL, abstract_only INTEGER NOT NULL DEFAULT 0,
+            status TEXT NOT NULL DEFAULT 'discovered', pdf_path TEXT, error TEXT,
+            tag TEXT NOT NULL DEFAULT '', added_at TEXT NOT NULL, updated_at TEXT NOT NULL
+        );
+        INSERT INTO papers (source_id, title, norm_title, source, status, added_at, updated_at)
+        VALUES ('openalex:W1', 'Old', 'old', 'openalex', 'discovered', '2026-01-01', '2026-01-01');
+        """
+    )
+    conn.commit()
+    conn.close()
+
+
+def test_migration_adds_download_counter_columns(tmp_path):
+    db = tmp_path / "legacy.db"
+    _legacy_schema_db(db)
+    lib = Library(db)
+    try:
+        rec = lib.get("openalex:W1")
+        assert rec.download_attempts == 0 and rec.error_code is None and rec.last_download_at is None
+        lib.record_download_attempt("openalex:W1", ok=False, code="access_denied")
+        rec = lib.get("openalex:W1")
+        assert rec.download_attempts == 1 and rec.error_code == "access_denied"
+        assert rec.last_download_at is not None
+    finally:
+        lib.close()
+
+
+def test_record_download_attempt_counters(tmp_path):
+    lib = make_lib(tmp_path)
+    lib.upsert_paper(make_paper("openalex:W2", "Counting"))
+    lib.record_download_attempt("openalex:W2", ok=False, code="network")
+    lib.record_download_attempt("openalex:W2", ok=False, code="network")
+    assert lib.get("openalex:W2").download_attempts == 2
+    lib.record_download_attempt("openalex:W2", ok=True)
+    rec = lib.get("openalex:W2")
+    assert rec.download_attempts == 0 and rec.error_code is None and rec.last_download_at is not None
+
+
+def test_metadata_merge_preserves_failure_counters(tmp_path):
+    lib = make_lib(tmp_path)
+    lib.upsert_paper(make_paper("openalex:W3", "Merge", pdf_urls=["https://a/1.pdf"]))
+    lib.record_download_attempt("openalex:W3", ok=False, code="access_denied")
+    # 重新检索合并新链接：元数据更新不是一次下载尝试，失败账必须保留
+    lib.upsert_paper(make_paper("openalex:W3", "Merge", pdf_urls=["https://a/1.pdf", "https://a/2.pdf"]))
+    rec = lib.get("openalex:W3")
+    assert rec.download_attempts == 1 and rec.error_code == "access_denied"

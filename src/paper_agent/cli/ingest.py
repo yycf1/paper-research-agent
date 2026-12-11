@@ -7,6 +7,7 @@ min_chars 守卫与修复路径以字面量形式漂移）；命令只做「解�
 
 from __future__ import annotations
 
+import threading
 from pathlib import Path
 
 import typer
@@ -28,6 +29,8 @@ from paper_agent.config import load_config
 from paper_agent.download import safe_dirname
 from paper_agent.llm import chat
 from paper_agent.services import lifecycle
+from paper_agent.services.acquisition import download_workers, run_download_batch
+from paper_agent.services.download_policy import cooldown_remaining, needs_manual_supplement
 from paper_agent.services.search import ingest_papers, search_sources
 
 
@@ -120,7 +123,8 @@ def search(
             )
             console.print(
                 "\n下一步：[cyan]pa download --all[/cyan] 下载 PDF，"
-                "或 [cyan]pa process <id>[/cyan] 单篇一键处理。"
+                "随后 [cyan]pa parse --all[/cyan] → [cyan]pa analyze --all[/cyan] → [cyan]pa index --all[/cyan]，"
+                "或 [cyan]pa run[/cyan] 一键流水线。"
             )
         else:
             console.print(f"{OK} 候选均已存在于库中（{result.duplicates} 篇重复，仅合并信息）。")
@@ -192,6 +196,8 @@ def download(
     """下载论文 PDF（开放获取）；失败标记 download_failed，不中断其余下载。
 
     已有原文的论文跳过（失败重试除外；要换源重下请先删除条目再重新入库）。
+    按 pipeline.download_workers 有界并发；--all 遵守失败冷却（跳过不烧请求），
+    显式指定 id 视为用户意图，绕过冷却立即重试。
     """
     cfg = load_config()
     lib = _library(cfg)
@@ -208,19 +214,40 @@ def download(
             console.print("没有待下载的论文。先用 [cyan]pa search[/cyan] 检索入库。")
             return
 
-        ok = fail = 0
-        for rec in targets:
+        ok = fail = cooldown_n = 0
+        guard = threading.Lock()
+
+        def handle(rec, wlib) -> None:
+            nonlocal ok, fail, cooldown_n
             sid, p = rec.paper.source_id, rec.paper
-            result = lifecycle.stage_download(sid, cfg, lib)
-            if result.status == "ok":
-                console.print(f"{OK} [dim]{sid}[/dim] {p.title[:40]}…（{result.detail}）")
-                ok += 1
-            elif result.status == "skipped":
-                console.print(f"{WARN} [dim]{sid}[/dim] {p.title[:40]}…：{result.detail}")
-            else:
-                console.print(f"{FAIL} [dim]{sid}[/dim] {p.title[:40]}…：{result.detail[:120]}")
-                fail += 1
-        console.print(f"\n下载完成：{ok} 成功，{fail} 失败（失败项可用同样命令重试）")
+            if all and cooldown_remaining(rec).total_seconds() > 0:
+                with guard:
+                    cooldown_n += 1
+                return
+            result = lifecycle.stage_download(sid, cfg, wlib)
+            with guard:
+                if result.status == "ok":
+                    console.print(f"{OK} [dim]{sid}[/dim] {p.title[:40]}…（{result.detail}）")
+                    ok += 1
+                elif result.status == "skipped":
+                    console.print(f"{WARN} [dim]{sid}[/dim] {p.title[:40]}…：{result.detail}")
+                else:
+                    console.print(f"{FAIL} [dim]{sid}[/dim] {p.title[:40]}…：{result.detail[:120]}")
+                    fail += 1
+
+        run_download_batch(cfg, targets, handle, connect=lambda: _library(cfg))
+        if cooldown_n:
+            console.print(f"{WARN} {cooldown_n} 篇处于失败冷却期，本轮跳过（显式指定 id 可绕过冷却重试）")
+        console.print(f"\n下载完成：{ok} 成功，{fail} 失败"
+                      f"（{download_workers(cfg)} 线程并发；失败项可用同样命令重试）")
+        # 判定要基于下载后的最新账本；targets 里的内存记录是下载前的快照
+        fresh = [rec for rec in (lib.get(r.paper.source_id) for r in targets) if rec is not None]
+        manual = [rec for rec in fresh if needs_manual_supplement(rec)[0]]
+        if manual:
+            console.print(f"{WARN} {len(manual)} 篇建议手动补充全文（无开放副本或来源拒绝），"
+                          f"可用 [cyan]pa add <文件>[/cyan] 导入或在 Web 上传到对应记录：")
+            for rec in manual[:5]:
+                console.print(f"  · [dim]{rec.paper.source_id}[/dim] {rec.paper.title[:48]}…")
     finally:
         lib.close()
 

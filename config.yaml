@@ -36,6 +36,7 @@ pipeline:
   top_n: 5
   year_from: 2020
   download_budget: 10
+  download_workers: 3   # 批量下载并发线程（1~6）；单篇请求预算与限流退避不受此影响
 
 # 扫描页兜底：某页没有文本层时可交给独立的本地 OCR HTTP 服务。
 # 默认关闭以保证开箱即用；部署独立 OCR 服务后可改为 enabled: true。

@@ -64,6 +64,7 @@ export default function Library({
   const {
     papers, total, loading, err, tagInfo,
     status, setStatus, tag, setTag, untaggedOnly, setUntaggedOnly,
+    manualOnly, setManualOnly,
     q, qInput, setQInput, load, loadMore, loadTags, knownTitles,
   } = lib;
 
@@ -428,6 +429,16 @@ export default function Library({
                 {statusLabel(s)} {summary?.counts[s]}
               </button>
             ))}
+            {!!summary?.needs_manual && (
+              <button
+                title="自动下载已判定无法获取（无开放副本或来源拒绝）的论文；打开详情可从来源页下载后上传补充"
+                className={`seg-item manual-chip ${manualOnly ? "on" : ""}`}
+                aria-pressed={manualOnly}
+                onClick={() => setManualOnly(!manualOnly)}
+              >
+                待手动补充 {summary.needs_manual}
+              </button>
+            )}
           </div>
           {/* 阶段说明默认收起：三行灰字常驻会把首屏重心压在解释上，
               而每个 tab 本身已有 title 悬浮提示。 */}
@@ -559,7 +570,7 @@ export default function Library({
                 <div className="es-title">还没有检索结果</div>
                 <div className="es-sub">在上方输入主题（英文学术表述更准），选好来源后点「检索」。</div>
               </div>
-            ) : q || status || tag || untaggedOnly ? (
+            ) : q || status || tag || untaggedOnly || manualOnly ? (
               <div className="empty-state">
                 <div className="es-title">
                   {q || status
@@ -636,6 +647,11 @@ export default function Library({
                           ⚠ {fmtError(p.error)}
                         </div>
                       )}
+                      {p.needs_manual && !p.has_local_file && (
+                        <div className="paper-manual" title={p.manual_reason}>
+                          ✋ {p.manual_reason || "建议手动补充全文"}（点击行打开详情，可从来源页下载后上传）
+                        </div>
+                      )}
                     </td>
                     <td>
                       <span
@@ -661,11 +677,13 @@ export default function Library({
                       <span>{p.has_local_file ? "已保存" : "未保存"}</span>
                       {!p.has_local_file && (
                         <small>
-                          {p.has_pdf
-                            ? "有来源链接"
-                            : p.abstract_only
-                              ? "仅题录/摘要"
-                              : "可导入文件"}
+                          {p.needs_manual
+                            ? "待手动补充"
+                            : p.has_pdf
+                              ? "有来源链接"
+                              : p.abstract_only
+                                ? "仅题录/摘要"
+                                : "可导入文件"}
                         </small>
                       )}
                     </td>

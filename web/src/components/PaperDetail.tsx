@@ -51,6 +51,8 @@ export default function PaperDetail({
   const [revision, setRevision] = useState(0);
   const [acquisition, setAcquisition] = useState<Job | null>(null);
   const [acquiring, setAcquiring] = useState(false);
+  /** 上传全文后的题录弱匹配警告：只提示不拦截，确认无误可照常处理。 */
+  const [uploadWarn, setUploadWarn] = useState("");
 
   const load = () =>
     api.paper(id).then(value => { setPaper(value); setRevision(n => n + 1); }).catch((e) => setErr(String(e)));
@@ -145,8 +147,12 @@ export default function PaperDetail({
   const uploadFulltext = async (file: File) => {
     const replace = paper?.has_local_file === true;
     if (replace && !window.confirm("更换本文全文？旧解析文本、报告、字段复核与索引将失效并清理，需要重新处理。文献信息与分组保留。")) return;
-    setAcquiring(true); setErr("");
-    try { await api.attachFulltext(id, file, replace); await load(); onChanged(); }
+    setAcquiring(true); setErr(""); setUploadWarn("");
+    try {
+      const out = await api.attachFulltext(id, file, replace);
+      setUploadWarn(out.mismatch_warning || "");
+      await load(); onChanged();
+    }
     catch (e) { setErr(String(e)); }
     finally { setAcquiring(false); }
   };
@@ -268,14 +274,33 @@ export default function PaperDetail({
           }} /></label>
         </> : <>
           <span className="fb-file fb-empty">还没有全文</span>
-          <span className="fb-note">可单独获取，也可补上自己的 PDF/DOCX</span>
+          <span className="fb-note">
+            {paper.needs_manual
+              ? (paper.manual_reason || "自动下载无法获取本文全文")
+              : paper.cooldown_seconds && paper.cooldown_seconds > 0
+                ? `上次下载失败，冷却约 ${fmtCooldown(paper.cooldown_seconds)}后可再自动重试；也可现在手动补充`
+                : "可单独获取，也可补上自己的 PDF/DOCX"}
+          </span>
           <button className="sm" disabled={processing || acquiring} onClick={() => void downloadOnly()}>{acquiring ? "获取中…" : "仅下载全文"}</button>
-          <label className="btn-outline sm upload-btn">上传<input type="file" accept=".pdf,.docx" hidden disabled={processing || acquiring} aria-label="给此记录上传全文" onChange={(e) => {
+          <label className="btn-outline sm upload-btn">{paper.needs_manual ? "上传补充全文" : "上传"}<input type="file" accept=".pdf,.docx" hidden disabled={processing || acquiring} aria-label="给此记录上传全文" onChange={(e) => {
             const file = e.target.files?.[0]; if (file) void uploadFulltext(file); e.currentTarget.value = "";
           }} /></label>
-          {paper.landing_page && <a className="link-sm" href={paper.landing_page} target="_blank" rel="noreferrer">来源页 ↗</a>}
+          {(paper.landing_page || paper.doi) && <a className="link-sm" href={paper.landing_page || `https://doi.org/${paper.doi}`} target="_blank" rel="noreferrer" title="在来源页/出版商页面下载全文后，回来点「上传」补充">去来源页下载 ↗</a>}
         </>}
       </section>
+      {paper.needs_manual && !paper.has_local_file && (
+        <div className="manual-banner" role="note">
+          ✋ {paper.manual_reason || "自动下载无法获取本文全文"}。
+          建议打开来源页（有权限的浏览器/校园网）下载 PDF，再点上方「上传补充全文」；
+          上传成功后点「一键处理」即可继续解析、报告与索引。
+        </div>
+      )}
+      {uploadWarn && (
+        <div className="upload-warn" role="alert">
+          ⚠ {uploadWarn}
+          <span className="hint"> 文件已保存；若确认是同一篇论文可继续「一键处理」，传错了可用「更换」重传。</span>
+        </div>
+      )}
       {acquisition && <div className="fulltext-progress"><DownloadProgress job={acquisition} onOpenDetail={() => {}} onRetried={(j) => void followDownload(j)} /></div>}
       <div className="readiness-strip"><span className={`readiness-badge ${canAsk ? "ready" : "pending"}`}>{paper.index_state?.status === "ready" ? "索引就绪" : paper.index_state?.status === "legacy" ? "历史索引，建议更新" : paper.index_state?.status === "stale" ? "索引已过期" : "尚未建立可用索引"}</span><span>{paper.index_state?.chunk_count ?? "—"} 个知识块 · 问答范围：仅本文</span>{paper.knowledge_current === false && paper.experiment && <span>知识产物需要重新核对或处理</span>}
       </div>
@@ -507,6 +532,14 @@ function fmtMs(ms: number): string {
   if (ms < 60_000) return `${(ms / 1000).toFixed(1)}s`;
   const m = Math.floor(ms / 60_000);
   return `${m}m${Math.round((ms - m * 60_000) / 1000)}s`;
+}
+
+/** 秒 → 冷却剩余的粗粒度描述（下载重试提示用）。 */
+function fmtCooldown(sec: number): string {
+  if (sec < 90) return "1 分钟";
+  if (sec < 3600) return `${Math.round(sec / 60)} 分钟`;
+  if (sec < 86_400) return `${(sec / 3600).toFixed(1)} 小时`;
+  return `${(sec / 86_400).toFixed(1)} 天`;
 }
 
 /** EuropePMC 等源的摘要带 HTML 标记（<h4>、<p>…），纯文本展示前剥掉。 */

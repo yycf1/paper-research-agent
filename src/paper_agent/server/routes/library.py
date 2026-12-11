@@ -25,6 +25,12 @@ def api_status() -> dict:
     lib = paths.library(cfg)
     try:
         counts = lib.counts()
+        # 「待手动补充」是跨状态的派生口径（无 OA 线索 + 重试穷尽/来源拒绝），
+        # 只在 discovered/download_failed 里找，规模为个人库量级
+        needs_manual = sum(
+            1 for rec in lib.list(status="discovered") + lib.list(status="download_failed")
+            if deps.needs_manual_supplement(rec)[0]
+        )
     finally:
         lib.close()
     chunks = 0
@@ -42,6 +48,7 @@ def api_status() -> dict:
         "counts": counts,
         "vector_chunks": chunks,
         "askable": askable,
+        "needs_manual": needs_manual,
         "version": __version__,
     }
 
@@ -51,6 +58,7 @@ def api_papers(
     status: str | None = Query(None, description="按状态过滤"),
     tag: str | None = Query(None, description="按分组标签过滤"),
     untagged: bool = Query(False, description="只看未分组论文"),
+    needs_manual: bool | None = Query(None, description="只看（或排除）需手动补充全文的论文"),
     q: str | None = Query(None, description="标题/作者/DOI 模糊匹配"),
     limit: int = Query(50, ge=1, le=200),
     offset: int = Query(0, ge=0),
@@ -59,6 +67,8 @@ def api_papers(
     records = lib.list(status=status, tag=tag)
     if untagged:
         records = [r for r in records if not r.tag]
+    if needs_manual is not None:
+        records = [r for r in records if deps.needs_manual_supplement(r)[0] == needs_manual]
     if q:
         needle = q.lower()
         records = [

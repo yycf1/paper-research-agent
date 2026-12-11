@@ -23,6 +23,7 @@ from paper_agent.download import safe_dirname
 from paper_agent.library import Library
 from paper_agent.llm import chat, parse_json_reply
 from paper_agent.services import lifecycle
+from paper_agent.services.download_policy import cooldown_remaining
 from paper_agent.sources import SourceUnavailable
 
 
@@ -173,8 +174,10 @@ def run_download(lib: Library, cfg: dict, params: dict, *, selected: list[str]) 
 
     预算结余回填：selected 全是「仅摘要」时预算会白白浪费——按引用数从
     库内其余 discovered 且有 OA 链接的论文继续下载，直到预算用完。
+    冷却中的论文（上次失败距今不足退避时间）跳过且不消耗预算——无人值守
+    批跑不该对死地址反复烧请求；显式重试走 Web 任务记录或 CLI 指定 id。
     """
-    counts = {"downloaded": 0, "download_failed": 0, "abstract_only": 0}
+    counts = {"downloaded": 0, "download_failed": 0, "abstract_only": 0, "cooldown_skipped": 0}
     notes: list[str] = []
     budget = params.get("download_budget") or 0
 
@@ -201,6 +204,9 @@ def run_download(lib: Library, cfg: dict, params: dict, *, selected: list[str]) 
         if not rec.paper.pdf_urls:
             counts["abstract_only"] += 1
             continue
+        if cooldown_remaining(rec).total_seconds() > 0:
+            counts["cooldown_skipped"] += 1
+            continue
         if not _try(rec):
             budget_exhausted = True
             break
@@ -212,10 +218,15 @@ def run_download(lib: Library, cfg: dict, params: dict, *, selected: list[str]) 
         for rec in remaining:
             if budget <= 0:
                 break
+            if cooldown_remaining(rec).total_seconds() > 0:
+                counts["cooldown_skipped"] += 1
+                continue
             if _try(rec):
                 filled += 1
         if filled:
             notes.append(f"选中论文多为仅摘要，预算结余回填下载了 {filled} 篇其余高引论文")
+    if counts["cooldown_skipped"]:
+        notes.append(f"{counts['cooldown_skipped']} 篇处于失败冷却期，本轮跳过未消耗预算（可在 Web 任务记录显式重试）")
     if budget_exhausted:
         notes.append("下载预算耗尽，剩余论文未尝试（可调大 pipeline.download_budget）")
     return counts, notes

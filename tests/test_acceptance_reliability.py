@@ -22,7 +22,9 @@ def pdf_bytes():
 
 @pytest.fixture
 def env(tmp_path, monkeypatch):
-    cfg = {"data_dir": str(tmp_path), "retrieval": {"mode": "bm25"}}
+    # download_workers=1：API 层断言逐篇处理顺序；并发行为在 test_acquisition 有专测
+    cfg = {"data_dir": str(tmp_path), "retrieval": {"mode": "bm25"},
+           "pipeline": {"download_workers": 1}}
     monkeypatch.setattr(deps, "load_config", lambda: cfg)
     lib = paths.library(cfg)
     client = TestClient(create_app())
@@ -302,3 +304,57 @@ def test_doi_landing_can_download_without_metadata_api(tmp_path, monkeypatch):
     monkeypatch.setattr(download, "_refresh_candidates", lambda *a: pytest.fail("metadata API should not be needed"))
     assert download.download_pdf(paper, tmp_path).exists()
     assert seen == ["https://fixture.example/restricted", "https://doi.org/10.1234/example", "https://fixture.example/real.pdf"]
+
+
+def _pdf_with_text(text: str) -> bytes:
+    with pymupdf.open() as doc:
+        doc.new_page().insert_text((72, 72), text)
+        return doc.tobytes()
+
+
+def test_attach_fulltext_reports_mismatch_warning(env):
+    _, lib, client = env
+    lib.upsert_paper(Paper(source="openalex", source_id="openalex:W77", title="Correct paper",
+                           doi="10.1234/correct"))
+    wrong = client.post("/api/papers/openalex:W77/fulltext",
+                        files={"file": ("wrong.pdf", _pdf_with_text("Preprint draft DOI 10.9999/other"), "application/pdf")})
+    assert wrong.status_code == 200
+    assert "10.9999/other" in wrong.json()["mismatch_warning"]
+    # 警告不拦截：状态照样归位，失败账清零
+    assert lib.get("openalex:W77").status == "downloaded"
+
+    # 替换为内容含题录 DOI 的文件：无警告
+    right = client.post("/api/papers/openalex:W77/fulltext", data={"replace_existing": "true"},
+                        files={"file": ("right.pdf", _pdf_with_text("See https://doi.org/10.1234/correct"), "application/pdf")})
+    assert right.status_code == 200
+    assert right.json()["mismatch_warning"] is None
+
+
+def test_attach_fulltext_resets_download_counters(env):
+    _, lib, client = env
+    lib.upsert_paper(Paper(source="openalex", source_id="openalex:W78", title="Recovering",
+                           pdf_urls=["https://a.org/x.pdf"]))
+    lib.record_download_attempt("openalex:W78", ok=False, code="access_denied")
+    reply = client.post("/api/papers/openalex:W78/fulltext",
+                        files={"file": ("paper.pdf", pdf_bytes(), "application/pdf")})
+    assert reply.status_code == 200
+    rec = lib.get("openalex:W78")
+    assert rec.download_attempts == 0 and rec.error_code is None
+
+
+def test_papers_list_needs_manual_filter_and_fields(env):
+    _, lib, client = env
+    clueless = Paper(source="europepmc", source_id="ep:1", title="No OA clue", pdf_urls=[], doi=None)
+    healthy = Paper(source="arxiv", source_id="arxiv:2401.00001", title="Healthy",
+                    pdf_urls=["https://arxiv.org/pdf/2401.00001"])
+    lib.upsert_paper(clueless)
+    lib.upsert_paper(healthy)
+    filtered = client.get("/api/papers", params={"needs_manual": True}).json()
+    ids = [p["source_id"] for p in filtered["papers"]]
+    assert ids == ["ep:1"]
+    assert filtered["papers"][0]["needs_manual"] is True
+    assert filtered["papers"][0]["manual_reason"]
+    all_rows = client.get("/api/papers").json()["papers"]
+    by_sid = {p["source_id"]: p for p in all_rows}
+    assert by_sid["arxiv:2401.00001"]["needs_manual"] is False
+    assert "cooldown_seconds" in by_sid["arxiv:2401.00001"]

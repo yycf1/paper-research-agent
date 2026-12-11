@@ -105,7 +105,12 @@ def _receive_upload(file: UploadFile, lib, *, target_sid: str | None = None, rep
                     raise HTTPException(413, "文件超过 50MB 上限")
                 out.write(chunk)
         try:
+            warning = None
             if target_sid:
+                existing = lib.get(target_sid)
+                # 弱校验在上传落盘前做：题录与文件不一致时给警告（不拦截，用户可确认）
+                if existing is not None:
+                    warning = deps.fulltext_mismatch_warning(dest, existing)
                 rec, is_new = deps.attach_fulltext(dest, target_sid, cfg=cfg, lib=lib, replace_existing=replace_existing), False
             else:
                 rec, is_new = deps.import_local_file(dest, cfg=cfg, lib=lib)
@@ -113,6 +118,7 @@ def _receive_upload(file: UploadFile, lib, *, target_sid: str | None = None, rep
             raise HTTPException(409, str(exc)) from exc
         except UnsupportedFormat as exc:
             raise HTTPException(400, str(exc)) from exc
-        return {"is_new": is_new, "paper": deps.record_to_dict(rec, with_abstract=True)}
+        return {"is_new": is_new, "paper": deps.record_to_dict(rec, with_abstract=True),
+                "mismatch_warning": warning}
     finally:
         shutil.rmtree(upload_dir, ignore_errors=True)

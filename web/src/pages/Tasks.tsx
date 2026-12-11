@@ -55,14 +55,16 @@ function fmtWhen(ts: number): string {
 function downloadSummary(job: Job): { title: string; sub: string } {
   const items = Array.isArray(job.result.items) ? job.result.items : [];
   const total = Number(job.result.total) || items.length;
-  const ok = items.filter((i) => i.status === "ok").length;
+  const ok = items.filter((i) => i.status === "saved" || i.status === "already_saved").length;
   const failed = items.filter((i) => ["failed", "no_link", "missing"].includes(i.status)).length;
+  const cooldown = items.filter((i) => i.status === "cooldown").length;
   const title = items.length
     ? `已获取全文 ${ok}/${items.length || total} 篇`
     : "获取所选全文";
   const parts = [fmtWhen(job.started_at ?? 0)];
   if (job.result.retry_of) parts.push("重试上一任务");
   if (failed) parts.push(`${failed} 篇未取得`);
+  if (cooldown) parts.push(`${cooldown} 篇冷却跳过`);
   return { title, sub: parts.join(" · ") };
 }
 

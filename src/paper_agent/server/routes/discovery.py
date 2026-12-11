@@ -116,14 +116,16 @@ def api_ingest(req: IngestRequest, lib=Depends(deps.open_lib)) -> dict:
 
 
 def _submit_download(ids: list[str], cfg: dict, *, retry_of: str | None = None,
-                     purge_ids: set[str] | None = None) -> jobs.Job:
+                     purge_ids: set[str] | None = None,
+                     bypass_cooldown: bool = False) -> jobs.Job:
     ids = list(dict.fromkeys(ids))
     purge = set(purge_ids or ())
 
     def run(progress: dict) -> dict:
         worker_lib = paths.library(cfg)
         try:
-            return deps.download_selected_papers(ids, cfg, worker_lib, progress, purge_ids=purge)
+            return deps.download_selected_papers(ids, cfg, worker_lib, progress, purge_ids=purge,
+                                                 bypass_cooldown=bypass_cooldown)
         finally:
             worker_lib.close()
 
@@ -152,7 +154,9 @@ def api_retry_download(job_id: str) -> dict:
     if previous.kind != "download_papers" or previous.status == "running":
         raise HTTPException(409, "仅可重试已结束或中断的下载任务")
     items = previous.to_dict()["result"].get("items", [])
-    ids = [row["source_id"] for row in items if row.get("status") in {"failed", "no_link", "pending", "running", "interrupted"}]
+    ids = [row["source_id"] for row in items
+           if row.get("status") in {"failed", "no_link", "cooldown", "pending", "running", "interrupted"}]
     if not ids:
         raise HTTPException(409, "没有可重试的未完成项")
-    return _submit_download(ids, cfg, retry_of=job_id).to_dict()
+    # 显式重试表达用户意图：绕过冷却立即再试一轮
+    return _submit_download(ids, cfg, retry_of=job_id, bypass_cooldown=True).to_dict()

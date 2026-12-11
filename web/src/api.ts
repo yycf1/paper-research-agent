@@ -24,6 +24,12 @@ export interface Paper {
   /** 列表接口附带的真实索引状态；仅表示向量库里有这篇的块，与生命周期 status 不同。 */
   has_index?: boolean;
   index_mode?: "fulltext" | "abstract" | null;
+  /** 下载失败账（后端 download_policy 派生）：是否建议手动补充全文及原因。 */
+  needs_manual?: boolean;
+  manual_reason?: string;
+  download_attempts?: number;
+  /** 距下次可自动重试的秒数；0 表示可立即尝试。 */
+  cooldown_seconds?: number;
 }
 
 export interface PaperDetail extends Paper {
@@ -109,6 +115,8 @@ export interface StatusSummary {
   vector_chunks: number;
   /** 已建索引、能在研究助手里被引用的论文数（与生命周期 status 无关）。 */
   askable?: number;
+  /** 建议手动补充全文的论文数（跨状态的派生口径）。 */
+  needs_manual?: number;
   version: string;
 }
 
@@ -131,11 +139,14 @@ export interface IngestReply {
 export interface DownloadItem {
   source_id: string;
   title: string;
-  status: "pending" | "running" | "saved" | "already_saved" | "no_link" | "failed" | "missing" | "interrupted" | "dropped";
+  status: "pending" | "running" | "saved" | "already_saved" | "no_link" | "failed" | "cooldown" | "missing" | "interrupted" | "dropped";
   detail: string;
   failure_kind?: string;
   action?: string;
   attempts?: string[];
+  /** 该项已被判定为「需手动补充」；详情页里有来源链接与上传入口。 */
+  needs_manual?: boolean;
+  manual_reason?: string;
 }
 
 export interface TagWithCount {
@@ -472,7 +483,7 @@ async function req<T>(path: string, init?: RequestInit, timeoutMs = 120_000): Pr
 
 export const api = {
   status: () => req<StatusSummary>("/status"),
-  papers: (params: { status?: string; tag?: string; untagged?: boolean; q?: string; limit?: number; offset?: number }) => {
+  papers: (params: { status?: string; tag?: string; untagged?: boolean; needs_manual?: boolean; q?: string; limit?: number; offset?: number }) => {
     const usp = new URLSearchParams();
     Object.entries(params).forEach(([k, v]) => v !== undefined && v !== "" && v !== false && usp.set(k, String(v)));
     return req<{ total: number; papers: Paper[] }>(`/papers?${usp}`);
@@ -504,7 +515,7 @@ export const api = {
     const fd = new FormData();
     fd.append("file", file);
     fd.append("replace_existing", String(replaceExisting));
-    return req<{ paper: Paper }>(`/papers/${encodeURIComponent(id)}/fulltext`, { method: "POST", body: fd }, 300_000);
+    return req<{ paper: Paper; mismatch_warning: string | null }>(`/papers/${encodeURIComponent(id)}/fulltext`, { method: "POST", body: fd }, 300_000);
   },
   tags: () => req<TagsReply>("/tags"),
   createTag: (name: string) =>

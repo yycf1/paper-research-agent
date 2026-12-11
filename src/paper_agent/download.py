@@ -22,6 +22,14 @@ _MAX_REQUESTS = 12  # 包括落地页和重试，另允许一次 OpenAlex 元数
 _MAX_DOWNLOAD_BYTES = 100 * 1024 * 1024
 _RETRY_DELAY = 3
 
+# 失败分桶（冷却与「需手动补充」判定见 services/download_policy.py）：
+# - 永久：来源拒绝/要求授权/无任何候选——重试大概率无意义，直接进入长冷却；
+# - 瞬时：网络与限流类——按指数退避自动重试；
+# - 其余（non_pdf/invalid_pdf/not_found 等）归内容问题：计入失败次数，
+#   但允许下一轮经候选刷新（同 Work ID / DOI 开放副本）后再试。
+PERMANENT_CODES = {"no_link", "access_denied", "authorization"}
+TRANSIENT_CODES = {"network", "rate_limited", "source_error", "metadata_unavailable"}
+
 
 class DownloadError(Exception):
     """没有可下载/可校验的全文；错误保留来源拒绝、网络与内容原因。"""

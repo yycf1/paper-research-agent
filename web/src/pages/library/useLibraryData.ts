@@ -21,6 +21,7 @@ export function useLibraryData(summary: unknown) {
   const [status, setStatus] = useState("");
   const [tag, setTag] = useState("");
   const [untaggedOnly, setUntaggedOnly] = useState(false);
+  const [manualOnly, setManualOnly] = useState(false);
   const [q, setQ] = useState("");
   const [qInput, setQInput] = useState("");
 
@@ -45,6 +46,7 @@ export function useLibraryData(summary: unknown) {
         status: status || undefined,
         tag: untaggedOnly ? undefined : tag || undefined,
         untagged: untaggedOnly || undefined,
+        needs_manual: manualOnly || undefined,
         q: q || undefined,
         limit: PAGE_SIZE,
       });
@@ -57,7 +59,7 @@ export function useLibraryData(summary: unknown) {
     } finally {
       if (version === requestVersion.current) setLoading(false);
     }
-  }, [status, tag, untaggedOnly, q]);
+  }, [status, tag, untaggedOnly, manualOnly, q]);
 
   useEffect(() => {
     void load();
@@ -82,6 +84,7 @@ export function useLibraryData(summary: unknown) {
         status: status || undefined,
         tag: untaggedOnly ? undefined : tag || undefined,
         untagged: untaggedOnly || undefined,
+        needs_manual: manualOnly || undefined,
         q: q || undefined,
         limit: PAGE_SIZE,
         offset: papers.length,
@@ -92,11 +95,12 @@ export function useLibraryData(summary: unknown) {
     } catch (e) {
       setErr(String(e));
     }
-  }, [status, tag, untaggedOnly, q, papers.length]);
+  }, [status, tag, untaggedOnly, manualOnly, q, papers.length]);
 
   return {
     papers, total, loading, err, tagInfo,
     status, setStatus, tag, setTag, untaggedOnly, setUntaggedOnly,
+    manualOnly, setManualOnly,
     q, qInput, setQInput,
     load, loadMore, loadTags, knownTitles,
   };

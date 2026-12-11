@@ -19,7 +19,7 @@
 | **可溯源问答与核验** | 显式论文范围控制（全库或 1–6 篇子集），证据不足时拒答；答案引用绑定原文片段及 PDF 页码，引用编号异常时自动有界修复，并支持 Claim 级独立核验与页码文本层校验 |
 | **跨论文实验条件对照** | 抽取研究目标、数据集、评价指标与评估协议，保留原始值、规范化值及带 SHA256 版本和字符区间的原文摘录；解耦引用定位（`citation_status`）与语义支持（`support_status`），显式标出实验口径差异与缺项，避免按裸值盲目排名 |
 | **可控 Agent 运行时** | 原生 Function Calling 循环 + 强制硬护栏：步数与 Token 预算双闸软着陆、签名级+工具级双层防重复循环、保配对关系的滑动窗口上下文压缩、`PaperScope` 作用域锚定防任务漂移，以及统一调用台账（`CallLedger`）与任务后独立验收 |
-| **多源发现与生命周期** | 接入 OpenAlex / Europe PMC / arXiv，预览筛选入库、跨源去重、多开放副本回退下载与 PDF 完整性校验；单篇状态机统一收口于 `services/lifecycle.py`，支持内容/配置版本指纹检查、断点续跑与 Chroma 写入失败回滚 |
+| **多源发现与生命周期** | 接入 OpenAlex / Europe PMC / arXiv，预览筛选入库、跨源去重、多开放副本回退下载与 PDF 完整性校验；批量下载有界并发（`download_workers`）+ 失败原因落账与指数冷却，自动获取无望（无开放副本/来源拒绝）的论文判定「需手动补充」并引导从来源页下载后上传（含题录弱匹配警告）；单篇状态机统一收口于 `services/lifecycle.py`，支持内容/配置版本指纹检查、断点续跑与 Chroma 写入失败回滚 |
 | **Web / CLI / MCP 复用** | 三端共享同一 `TOOL_REGISTRY` 与 `ToolExecutor`；Web 端通过 SSE 推送步骤事件与 `threading.Event` 挂起实现 HITL 确认，MCP 端实现 `InputRequiredResult` / `elicitation/create` 确认门与 `request_state` 归属校验 |
 
 ---

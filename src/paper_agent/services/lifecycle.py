@@ -101,8 +101,10 @@ def stage_download(sid: str, cfg: dict, lib: Library) -> StageResult:
     except Exception as exc:
         state = "discovered" if getattr(exc, "code", "") == "no_link" else "download_failed"
         lib.set_status(sid, state, error=str(exc)[:500])
+        lib.record_download_attempt(sid, ok=False, code=getattr(exc, "code", None))
         return StageResult("failed", str(exc)[:200])
     lib.set_status(sid, "downloaded", error=None, pdf_path=str(path))
+    lib.record_download_attempt(sid, ok=True)
     return StageResult("ok", f"{path.stat().st_size / 1024:.0f} KB")
 
 

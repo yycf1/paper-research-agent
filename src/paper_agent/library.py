@@ -33,6 +33,9 @@ CREATE TABLE IF NOT EXISTS papers (
     status        TEXT NOT NULL DEFAULT 'discovered',
     pdf_path      TEXT,
     error         TEXT,
+    error_code    TEXT,
+    download_attempts INTEGER NOT NULL DEFAULT 0,
+    last_download_at  TEXT,
     tag           TEXT NOT NULL DEFAULT '',
     added_at      TEXT NOT NULL,
     updated_at    TEXT NOT NULL
@@ -62,6 +65,9 @@ class PaperRecord:
     error: str | None
     added_at: str
     tag: str = ""
+    error_code: str | None = None      # 最近一次下载失败的分类（DownloadError.code）
+    download_attempts: int = 0         # 连续自动下载失败次数；成功或手动补充后清零
+    last_download_at: str | None = None
 
 
 class Library:
@@ -78,14 +84,21 @@ class Library:
         self._migrate()
 
     def _migrate(self) -> None:
-        """老库原地升级：缺 tag 列时补齐（M10）；groups 表补登记已有标签（M13）。
+        """老库原地升级：缺列补齐（tag M10；下载失败账 M31）。
 
-        groups 表让「主动创建空分组」成为可能——标签不再只能随论文被动产生。
-        幂等登记：INSERT OR IGNORE，已有标签进表，已有分组不重复。
+        下载失败账（error_code/download_attempts/last_download_at）服务两件事：
+        冷却退避（避免每轮批跑对死地址反复烧请求）与「需手动补充」判定。
+        groups 表让「主动创建空分组」成为可能；幂等登记：INSERT OR IGNORE。
         """
         cols = {r[1] for r in self.conn.execute("PRAGMA table_info(papers)")}
         if "tag" not in cols:
             self.conn.execute("ALTER TABLE papers ADD COLUMN tag TEXT NOT NULL DEFAULT ''")
+        if "error_code" not in cols:
+            self.conn.execute("ALTER TABLE papers ADD COLUMN error_code TEXT")
+        if "download_attempts" not in cols:
+            self.conn.execute("ALTER TABLE papers ADD COLUMN download_attempts INTEGER NOT NULL DEFAULT 0")
+        if "last_download_at" not in cols:
+            self.conn.execute("ALTER TABLE papers ADD COLUMN last_download_at TEXT")
         self.conn.execute(
             "INSERT OR IGNORE INTO groups (name, created_at)"
             " SELECT DISTINCT tag, ? FROM papers WHERE tag != ''",
@@ -126,11 +139,14 @@ class Library:
             self.conn.execute(
                 "INSERT OR IGNORE INTO groups (name, created_at) VALUES (?, ?)", (first_tag, now)
             )
+        # 元数据合并不是一次下载尝试：已有条目的失败账原样保留（与 pdf_path 同理）
+        counters = self._download_counters_of(paper.source_id) if not is_new else (None, 0, None)
         self.conn.execute(
             "INSERT OR REPLACE INTO papers (source_id, title, norm_title, authors, abstract,"
             " year, doi, citations, pdf_urls, landing_page, source, abstract_only,"
-            " status, pdf_path, error, tag, added_at, updated_at)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            " status, pdf_path, error, error_code, download_attempts, last_download_at,"
+            " tag, added_at, updated_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 paper.source_id,
                 paper.title,
@@ -147,6 +163,9 @@ class Library:
                 status,
                 self._pdf_path_of(paper.source_id) if not is_new else None,
                 None,
+                counters[0],
+                counters[1],
+                counters[2],
                 first_tag,
                 now if is_new else self._added_at_of(paper.source_id, now),
                 now,
@@ -169,6 +188,35 @@ class Library:
             "UPDATE papers SET status = ?, error = ?,"
             " pdf_path = COALESCE(?, pdf_path), updated_at = ? WHERE source_id = ?",
             (status, error, pdf_path, datetime.now(UTC).isoformat(timespec="seconds"), source_id),
+        )
+        self.conn.commit()
+
+    def record_download_attempt(self, source_id: str, *, ok: bool, code: str | None = None) -> None:
+        """记一次自动下载尝试：成功清零失败账；失败计数 +1 并留原因代码。
+
+        与 set_status 分开：下载成败（供冷却与「需手动补充」判定）和生命周期
+        状态是两件事——no_link 失败回 discovered 但失败账照样累计。
+        """
+        now = datetime.now(UTC).isoformat(timespec="seconds")
+        if ok:
+            self.conn.execute(
+                "UPDATE papers SET download_attempts = 0, error_code = NULL,"
+                " last_download_at = ? WHERE source_id = ?",
+                (now, source_id),
+            )
+        else:
+            self.conn.execute(
+                "UPDATE papers SET download_attempts = download_attempts + 1, error_code = ?,"
+                " last_download_at = ? WHERE source_id = ?",
+                (code, now, source_id),
+            )
+        self.conn.commit()
+
+    def reset_download_counters(self, source_id: str) -> None:
+        """手动补充全文后清失败账（区别于一次成功的自动下载：不计入 last_download_at）。"""
+        self.conn.execute(
+            "UPDATE papers SET download_attempts = 0, error_code = NULL WHERE source_id = ?",
+            (source_id,),
         )
         self.conn.commit()
 
@@ -404,6 +452,15 @@ class Library:
         ).fetchone()
         return (row["added_at"] if row else None) or fallback
 
+    def _download_counters_of(self, source_id: str) -> tuple[str | None, int, str | None]:
+        row = self.conn.execute(
+            "SELECT error_code, download_attempts, last_download_at FROM papers WHERE source_id = ?",
+            (source_id,),
+        ).fetchone()
+        if row is None:
+            return (None, 0, None)
+        return (row["error_code"], row["download_attempts"] or 0, row["last_download_at"])
+
 
 def _norm_title(title: str) -> str:
     from paper_agent.models import normalize_title
@@ -452,11 +509,15 @@ def _to_record(row: sqlite3.Row) -> PaperRecord:
         landing_page=row["landing_page"],
         abstract_only=bool(row["abstract_only"]),
     )
+    keys = row.keys()
     return PaperRecord(
         paper=paper,
         status=row["status"],
         pdf_path=row["pdf_path"],
         error=row["error"],
         added_at=row["added_at"],
-        tag=row["tag"] if "tag" in row.keys() else "",
+        tag=row["tag"] if "tag" in keys else "",
+        error_code=row["error_code"] if "error_code" in keys else None,
+        download_attempts=row["download_attempts"] if "download_attempts" in keys else 0,
+        last_download_at=row["last_download_at"] if "last_download_at" in keys else None,
     )
