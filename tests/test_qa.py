@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from paper_agent.rag.qa import Retriever, answer_question, build_context
 from paper_agent.rag.vectorstore import Hit
 
@@ -56,6 +58,20 @@ def test_retriever_passes_k_and_paper_id() -> None:
     hits = retriever.retrieve("什么是X?", k=3, paper_id="x:1")
     assert len(hits) == 1
     assert store.calls[0] == {"k": 3, "paper_id": "x:1"}
+
+
+def test_vector_failure_without_sparse_raises_readable_error() -> None:
+    """向量故障且关键词路无候选（跨语言零重合 / 嵌入 401）→ 可读 RuntimeError。
+
+    路由层把 RuntimeError 映射为 503；此前裸抛底层 AuthenticationError 会变成
+    无法理解的 500（M32 实测：中文提问 × 英文语料 × 嵌入 Key 失效）。
+    """
+    retriever = Retriever(
+        FakeStore([]),
+        embed_fn=lambda texts: (_ for _ in ()).throw(ValueError("Token is invalid.")),
+    )
+    with pytest.raises(RuntimeError, match="向量检索不可用"):
+        retriever.retrieve("与语料毫无词项重合的提问", k=3)
 
 
 def test_answer_question_includes_context_and_history() -> None:

@@ -86,20 +86,28 @@ def test_parse_json_reply_variants():
 
 
 def test_generate_report_retries_empty_reply():
-    """首次空回复（GLM 思考吃满 max_tokens 的历史缺陷）→ 禁思考重问一次。"""
+    """首次空回复（GLM 思考吃满 max_tokens 的历史缺陷）→ 禁思考 + 预算阶梯重问。
+
+    M32：网关可能忽略禁思考参数，思考长度随任务复杂度无界波动；重试按
+    base → ×4 → ×8 逐级放大预算，任一级成功即停，行为正常的端点首呼即成功。
+    """
     calls = []
 
     def fake_chat(messages, **kw):
         calls.append(kw)
         if len(calls) == 1:
+            assert kw.get("max_tokens") == 2048
             return "   ", {"prompt": 5, "completion": 0, "model": "m"}
         assert kw.get("thinking") is False  # 重问必须禁用思考
+        assert kw.get("max_tokens") in (2048 * 4, 2048 * 8)  # 且预算逐级放大
+        if kw.get("max_tokens") == 2048 * 4:
+            return "", {"prompt": 1, "completion": 0, "model": "m"}
         return "## 一句话总结：内容完整有效的报告。", {"prompt": 7, "completion": 9, "model": "m"}
 
     report, usage = generate_report("论文文本", chat_fn=fake_chat)
     assert report.startswith("## 一句话总结")
-    assert usage == {"prompt": 12, "completion": 9, "model": "m"}
-    assert len(calls) == 2
+    assert usage == {"prompt": 13, "completion": 9, "model": "m"}
+    assert [c["max_tokens"] for c in calls] == [2048, 8192, 16384]
 
 
 def test_generate_report_raises_on_persistent_empty():

@@ -114,7 +114,13 @@ class Retriever:
                 if trace is not None:
                     trace["errors"]["dense"] = type(exc).__name__
                 if not sparse:
-                    raise
+                    # 双路都拿不到候选：把底层异常（如嵌入 401）转成可读的
+                    # RuntimeError，路由层映射为 503；跨语言提问 BM25 常零重合，
+                    # 裸抛原始异常会是不可理解的 500。
+                    raise RuntimeError(
+                        f"向量检索不可用（{type(exc).__name__}: {exc}），"
+                        "且关键词检索没有结果，无法生成引用回答；"
+                        "请检查嵌入服务配置，或改用与文献语言一致的提问。") from exc
                 self.notes.append("向量检索不可用，本次降级为 BM25 关键词检索。")
         if mode == "hybrid":
             stage_started = time.perf_counter()

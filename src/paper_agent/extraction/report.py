@@ -45,15 +45,23 @@ def chat_markdown_safe(
     temperature: float = 0.3,
     chat_fn=chat,
 ) -> tuple[str, dict]:
-    """生成 Markdown 产物的通用 LLM 调用：空回复禁思考重问一次，仍空抛错。
+    """生成 Markdown 产物的通用 LLM 调用：空回复按预算阶梯重问，仍空抛错。
 
     空回复的根因（M9 实测）：GLM 混合推理模型的思考 tokens 吃满 max_tokens。
+    M32 复测补充：部分 OpenAI 兼容网关忽略一切禁思考参数（thinking/
+    enable_thinking/chat_template_kwargs 实测均无效），思考长度随任务复杂度
+    无界增长——36k 字符分段实测 4.5k~8k+ tokens 且有波动，单级预算放大是
+    赌博。因此按 base → ×4 → ×8 三级阶梯重试（逐级禁思考），实测 ×8
+    （笔记 12288）可容下最顽固分段的思考；额外 token 只在低档已失败时才花，
+    行为正常的端点（DeepSeek 等）首呼即成功、零额外成本。
     问答链、精读报告、复现方案共用此兜底。
     """
     reply, usage = chat_fn(messages, max_tokens=max_tokens, temperature=temperature)
-    if not reply.strip():
+    for multiplier in (4, 8):
+        if reply.strip():
+            break
         reply2, usage2 = chat_fn(
-            messages, max_tokens=max_tokens, temperature=temperature, thinking=False
+            messages, max_tokens=max_tokens * multiplier, temperature=temperature, thinking=False
         )
         usage = {
             "prompt": usage.get("prompt", 0) + usage2.get("prompt", 0),
