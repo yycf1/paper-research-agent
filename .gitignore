@@ -32,3 +32,6 @@ server*.log
 /.zcode/
 /.deploy-target
 /.backup-*/
+
+# 本地个人复盘笔记（不提交至公开仓库）
+docs/interview-troubleshooting.md

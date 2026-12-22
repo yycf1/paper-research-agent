@@ -1,35 +1,38 @@
 # CONTEXT — 领域词汇表
 
-架构讨论与文档写作的统一词汇（新概念定名时更新此表）；行为细节以 docs/architecture.md 为准。
+架构讨论、代码命名与文档写作的统一词汇表；详细数据流与接口协议见 [docs/architecture.md](docs/architecture.md)。
 
-## 生命周期
+## 论文生命周期与下载策略
 
-- **论文生命周期** — 一篇论文从发现到可问答的状态序列：discovered → downloaded → parsed → analyzed → indexed。每步失败保留原状态并写 error，重跑从断点继续。
-- **阶段（stage）** — 生命周期上的单篇操作：下载、解析、知识提取（experiment + report）、向量索引。**单篇规则**统一在 services/lifecycle.py（StageResult 为统一结果）；**批处理策略**——选谁、怎么报告、错误粒度、预算/进度——留在各入口（CLI 命令、LangGraph 批处理、Web 单篇驱动）。
-- **断点续跑** — 不依赖重型 checkpoint：每阶段围绕 library.db 状态决定跳过或执行，中断后重跑即续。
-- **download_failed 重试** — 下载失败也重走下载（断点续跑的一部分）；no_link（无 OA 全文候选）保持 discovered，不算失败状态。
-- **失败账（download counters）** — papers 表的 error_code / download_attempts / last_download_at 三列，由 Library.record_download_attempt 落账。元数据合并不是下载尝试，失败账保留；手动补充全文后清零。状态转移与失败账是两件事：no_link 失败回 discovered 但账照样累计。
-- **冷却（cooldown）** — services/download_policy.py 的派生规则：瞬时失败（网络/限流/5xx）按 15min×2^n 指数退避（封顶 7 天），永久失败（来源拒绝/无候选）7 天内不自动重试。批量入口跳过冷却中的论文且不消耗预算/请求；显式重试（用户点击、CLI 指定 id）表达意图，绕过冷却。
-- **需手动补充（needs manual supplement）** — 派生结论而非新状态：无 OA 线索立即判定；来源拒绝类失败 ≥2 次、任意失败 ≥4 次判定。冷却中的瞬时失败不提示（还没到下结论的时候）。上传补充成功即解除（失败账清零）。
+- **论文生命周期** — 论文从入库到可问答的状态序列：`discovered` → `downloaded` → `parsed` → `indexed`（下载失败记为 `download_failed`）。每步失败保留原状态并记录错误码，支持断点续跑。
+- **失败账（download counters）** — `papers` 表的 `error_code` / `download_attempts` / `last_download_at` 三列，由 `Library.record_download_attempt` 落账。元数据合并保留失败账；手动补充上传 PDF 成功后清零。首选全文地址被来源拒绝或限流时，不让兜底落地页的 `non_pdf` 覆盖真实错误原因。
+- **冷却退避（cooldown）** — `services/download_policy.py` 的纯函数派生规则：瞬时失败（网络/限流/5xx/人机验证，绝不尝试绕过验证）按 `15min × 2^(n-1)` 指数退避（上限 7 天）；永久失败（来源拒绝/无候选）7 天内不自动重试。用户在「PDF 获取中心」显式勾选重试时绕过冷却。
+- **需手动补充（needs manual supplement）** — 派生状态而非独立数据库状态：无开放获取线索时立即判定；来源拒绝类失败 ≥2 次、任意失败 ≥4 次判定；冷却中的瞬时失败暂不下结论。通过官方原文链接自行取得全文并上传后自动解除。
 
-## 产物与版本
+## 解析与索引产物
 
-- **解析产物** — data/parsed/{id}/full_text.md，按原文摘要 + 解析契约校验，过期自动降级 downloaded 重解析。
-- **知识产物** — data/knowledge/{id}/ 下的 experiment.json 与 report.md，按正文摘要 + LLM 身份 + 契约校验。
-- **产物复用** — experiment.json 未过期即复用，不重复花这份 token（任何状态、任何入口）。
-- **修复路径（report-only repair）** — analyzed/indexed 中报告缺失/为空（<30 字，M11 前历史缺陷产物）或过期：只重生成报告，indexed 不降级（降级会让重试扫描看不见）；experiment 过期才降级 parsed 重跑全链。
+- **版面解析产物** — 存放于 `data/parsed/{id}/` 下的 `full_text.md`（带 `## 章节`、`<!-- p.N -->` 与 `<!-- table:id -->` 原子表格标记）与 `layout.json`（书签目录与块级归一化坐标）。
+- **快速目录路径（`fast_toc_layout`）** — 阅读器首屏使用 `fast=true` 毫秒级直接读取 PDF 书签 TOC，不阻塞首屏做全篇版面分析。
+- **全文模式 / 摘要模式** — 有本地 PDF 时完成解析并按章节与表格原子块入向量库；仅摘要论文以摘要单块入库支持检索，后续获取或上传全文后自动升级为全文索引。
 
-## 索引语义
+## 混合检索（Hybrid RAG）
 
-- **indexed 严格语义** — indexed 严格表示「分析 + 索引都完成」。parsed 论文全文照样入索引（RAG 可检索）但状态保持 parsed，`pa analyze` 重试扫描仍能找到；索引失败 indexed 降回 analyzed。
-- **abstract 模式** — 仅摘要论文以摘要单块入索引，不改变生命周期状态；下载成功后可升级全文索引。
+- **双路召回与融合** — BGE-M3 稠密向量召回 + 中英学术术语扩展 BM25 稀疏召回 → RRF 融合去重 → BGE-Reranker 精排；远端 Embedding 或 Reranker 异常时自动平滑降级至本地 BM25。
+- **嵌入版本一致性（`embedding_state`）** — 向量索引记录当前 Embedding 模型签名，防止切换不同模型/维度后静默混查。
+- **检索 Trace** — 每次检索记录 `dense / sparse / fused / reranked / final` 五阶段命中、耗时与降级信息，不以关键词命中率替代语义正确性。
 
-## 检索（RAG）
+## PaperDesk v4 工作台核心概念
 
-- **两路召回** — 同一语料：向量语义召回 + BM25 词项召回，RRF 融合去重，重排模型在已召回候选内选择；无法恢复两路都没召回的块。
-- **字段证据** — 实验字段绑定到原文块（页码/章节/字符区间），未复核保持 unverified；事实、原文或引用集变化会停用旧确认。
+- **研究课题（Project）** — 组织论文、对照阅读与研究笔记的容器；同一篇论文可跨课题复用。首次升级时自动通过 SQLite 在线备份 API 备份旧库至 `data/backups/auto-pre-v4-*/`。
+- **页边高亮批注（Annotation）** — 三色高亮（`yellow` 核心结论 / `blue` 方法数据 / `red` 存疑局限）绑定原版 PDF 页码与 `[0, 1]` 归一化 `bbox` 矩形列表；点击引用可精准跳回 PDF 原句框选。
+- **原文摘录卡片（`:::quote{json}`）** — 研究笔记中内嵌的结构化 Markdown 自定义块，底层无损存储论文 ID、标题、页码、归一化 `bbox` 与个人批注；AI 写作时通过 `[[QUOTE_CARD_N]]` 占位符保护，确保改写不丢失溯源能力。
+- **统一流式 Agent（Stream Agent）** — 单一流式 Function-Calling ReAct 内核（`agent/stream_agent.py`，最多 8 步、10 个工具），通用科研问题直答，文献问题自主调库并区分「原文依据 `[N]`」与「Agent 延伸分析」；支持在确认需求后读/写/局部修订研究笔记并附带一键撤销快照。
+- **后台流池（`LiveRun`）** — 前端 `ChatView` 维护的多并发 SSE 流映射表，使视图焦点切换与后台流式输出解耦，配合后端首包建会话与 `finally` 落盘保证切页或新建对话不丢内容。
+- **多源文献检索（Literature Search）** — 统一接入 8 个开放学术数据源（OpenAlex / Semantic Scholar / Crossref / DBLP / arXiv / HF Papers / Europe PMC / CORE），支持「关键词检索」与「AI 检索」双模式、跨源 DOI/标题去重、`hot_score` 综合排序与后台保活切换。
+- **双平台解耦配置** — 对话模型（`llm`）与向量/重排模型（`embedding` / `reranker`）独立存储端点与密钥并支持独立连通测试，单侧故障互不阻断。
 
-## 边界（不要过度声称）
+## 工程边界（不做的事）
 
-- 批量入库/代码执行的确认钩子 ≠ 代码安全证明；相关性阈值 ≠ 事实证明；任务历史回读 ≠ 在中断点恢复模型执行。
-- 阶段步数与用量检查发生在每轮开始前，不是绝对费用上限。
+- 不绕过任何付费墙、机构访问控制或人机验证（CAPTCHA / Cloudflare Challenge）。
+- 模型欠费、失效或不支持工具调用时不静默降级至其他模型，而是推送结构化 `ModelAccessError` 由用户决策切换。
+- 步数上限（`MAX_TOOL_STEPS = 8`）与软预算检查发生在每轮开始前，不是绝对计费硬上限。

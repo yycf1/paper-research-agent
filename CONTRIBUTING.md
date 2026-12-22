@@ -1,19 +1,29 @@
 # 贡献与问题反馈
 
-先查看 [README](README.md)、[架构说明](docs/architecture.md) 和 [验证边界](docs/validation.md)。功能建议请描述实际任务、当前限制及期望结果。
+提交 Issue 或 PR 前，建议先阅读 [README](README.md)、[系统架构](docs/architecture.md)、[工程实践与架构决策](docs/engineering.md) 与 [领域词汇表](CONTEXT.md)。
 
-提交问题时提供：操作步骤或命令、Python/Node/系统版本、预期与实际行为、脱敏日志。不要附 API Key、`.env`、本地数据库或无权公开的文献全文。
+提交问题时请附带：复现步骤、Python / Node / 操作系统版本、预期与实际行为以及脱敏后的日志。**请勿附带 API Key、`.env`、`data/settings.json`、本地数据库或无权公开的文献全文。**
 
-## 开发验证
+## 本地开发与验证
 
 ```bash
+# 后端依赖安装、测试与 CLI 检查
 uv sync --locked --dev
 uv run pytest -q
 uv run pa --help
 ```
 
-前端改动还需执行 `cd web`、`npm ci`、`npm run build` 和 `npm run lint`，并同步 `web/dist`。测试使用假模型或本地夹具，常规 CI 不调用收费模型。
+前端改动需同步执行静态检查与构建，并确保 `web/dist` 与源码一致：
 
-修改检索时保留阶段 trace；修改字段绑定时同时考虑错论文、过期引用、缺失事实和语义支持未知。模型回答、引用定位和人工语义复核分别记录，不能用关键词命中替代正确性。
+```bash
+cd web
+npm ci
+npm run lint
+npm run build
+```
 
-真实模型实验需单独明确端点、数据、预算和结果范围。保存失败与降级信息，不把少量开发样例当独立基准。
+## 工程约定
+
+- 自动化测试全部基于离线夹具与 Mock 模型，常规 CI 不调用收费外部模型。
+- 修改检索链路时保留五阶段 `trace` 与自动降级逻辑；修改 Agent 写操作工具时保留读前校验、占位符保护与撤销快照。
+- 保持简洁、克制的学术工具风格，不随意引入重型框架或破坏 `data/` 目录的数据隔离边界。

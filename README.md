@@ -1,179 +1,241 @@
-# Paper Research Agent · 个人科研文献阅读助手
+# PaperDesk · 个人科研文献库智能体
 
-面向科研文献调研的本地优先智能体工作台，打通**多源论文发现 → 全文解析与版本化索引 → 可溯源问答 → 跨论文实验条件对照 → 可控多步 Agent 执行**，提供 Web、CLI 与 MCP 三种入口。
+> 本地优先的个人科研文献管理与可溯源流式 Agent 工作台 —— 打通 **多源文献检索 → PDF 自动化获取与管理 → 原版 PDF 精读与高亮批注 → 流式多工具 Agent 问答 → Tiptap 研究笔记与 AI 协同写作** 完整闭环。
 
 [![CI](https://github.com/yycf1/paper-research-agent/actions/workflows/ci.yml/badge.svg)](https://github.com/yycf1/paper-research-agent/actions/workflows/ci.yml)
 ![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB)
+![FastAPI](https://img.shields.io/badge/FastAPI-0.115%2B-009688)
 ![React](https://img.shields.io/badge/React-19-149ECA)
 ![TypeScript](https://img.shields.io/badge/TypeScript-6-3178C6)
+![Tests](https://img.shields.io/badge/pytest-182%20passed-2ea44f)
+![License](https://img.shields.io/badge/License-MIT-blue)
 
-[快速开始](#快速开始) · [核心架构](#架构与工程设计) · [评测与验证](#评测与验证) · [离线体验](#无需密钥的离线体验) · [文档导航](#文档导航)
+[核心能力](#核心能力与技术亮点) · [界面预览](#界面预览) · [系统架构](#系统架构) · [工程实践与架构决策](#工程实践与架构决策) · [技术栈](#技术栈) · [快速开始](#快速开始) · [延伸文档](#延伸文档)
 
 ---
 
-## 核心特性与工程亮点
+## 核心能力与技术亮点
 
-| 模块 | 核心设计 |
-| --- | --- |
-| **混合检索与诊断** | BGE-M3 向量召回 + BM25 词项召回 + 笔记召回，经 RRF 融合与 BGE Reranker 重排；记录各阶段候选与降级信息，支持逐阶段定位证据遗漏 |
-| **可溯源问答与核验** | 显式论文范围控制（全库或 1–6 篇子集），证据不足时拒答；答案引用绑定原文片段及 PDF 页码，引用编号异常时自动有界修复，并支持 Claim 级独立核验与页码文本层校验 |
-| **跨论文实验条件对照** | 抽取研究目标、数据集、评价指标与评估协议，保留原始值、规范化值及带 SHA256 版本和字符区间的原文摘录；解耦引用定位（`citation_status`）与语义支持（`support_status`），显式标出实验口径差异与缺项，避免按裸值盲目排名 |
-| **可控 Agent 运行时** | 原生 Function Calling 循环 + 强制硬护栏：步数与 Token 预算双闸软着陆、签名级+工具级双层防重复循环、保配对关系的滑动窗口上下文压缩、`PaperScope` 作用域锚定防任务漂移，以及统一调用台账（`CallLedger`）与任务后独立验收 |
-| **多源发现与生命周期** | 接入 OpenAlex / Europe PMC / arXiv，预览筛选入库、跨源去重、多开放副本回退下载与 PDF 完整性校验；批量下载有界并发（`download_workers`）+ 失败原因落账与指数冷却，自动获取无望（无开放副本/来源拒绝）的论文判定「需手动补充」并引导从来源页下载后上传（含题录弱匹配警告）；单篇状态机统一收口于 `services/lifecycle.py`，支持内容/配置版本指纹检查、断点续跑与 Chroma 写入失败回滚 |
-| **Web / CLI / MCP 复用** | 三端共享同一 `TOOL_REGISTRY` 与 `ToolExecutor`；Web 端通过 SSE 推送步骤事件与 `threading.Event` 挂起实现 HITL 确认，MCP 端实现 `InputRequiredResult` / `elicitation/create` 确认门与 `request_state` 归属校验 |
+PaperDesk 不是简单的“向量库 + Chat 包装壳”，而是针对科研真实工作流中的**幻觉溯源、跨语言检索、混合推理模型适配、多源并发限流、复杂编辑器状态一致性与大文档首屏性能**进行了系统化工程落地：
+
+- **原生流式 Function-Calling ReAct Agent（10 工具闭环）**
+  - 自研轻量多步工具决策内核（`MAX_TOOL_STEPS = 8`），基于 `POST + fetch + ReadableStream` 统一推送思考链、步骤耗时、引用证据、跨篇对比表、文献检索卡片与笔记写前快照。
+  - **智能分层作答**：通用科研概念直接流式解答；涉及文献事实时自主组合目录大纲、混合检索、按页精读与笔记检索，回答严格区分 **`原文依据`（带 `[N]` 可点击出处）** 与 **`Agent 延伸分析`**。
+- **跨语言混合检索（Hybrid RAG）与自动降级**
+  - 结合 **BGE-M3 稠密向量召回 + 中英双语学术术语扩展 BM25 稀疏召回 + RRF 融合 + BGE-Reranker 精排**，有效缓解“中文提问检索英文论文”的词面鸿沟；同步融合用户「研究笔记」与「PDF 高亮批注」。
+  - 对话模型（LLM）与检索模型（Embedding / Reranker）完全解耦配置；云端检索通道故障时自动平滑降级至本地 BM25，确保核心问答不中断。
+- **版面感知 PDF 解析与归一化 `bbox` 证据回跳**
+  - 基于 PyMuPDF 实现双栏阅读序重排与完整表格原子分块（保留跨行/跨列实验数据不被切碎），提取章节 TOC 与页码锚点。
+  - 采用 `[0, 1]` 归一化矩形坐标双向定位：无论点击回答中的 `[N]` 引用徽标还是笔记中的原文摘录卡片，均直接跳转原版 PDF 对应页并叠加高精度高亮框核验。
+- **8 源并发文献检索与 PDF 获取中心**
+  - 统一接入 **OpenAlex、Semantic Scholar、Crossref、DBLP、arXiv、HF Papers、Europe PMC、CORE** 8 个学术数据源（另内置 22 个常用学术网站带词跳转），支持 **关键词流式直搜** 与 **AI 检索式拆解/相关性评分** 双模式、跨源 DOI/标题去重及综合热度（`hot_score`）排序，支持切换页面后台保活运行。
+  - 配套 **PDF 获取中心**：按错误类型执行指数退避冷却（`15min × 2^(n-1)`，上限 7 天），自动分桶管理「建议尝试」与「上次受限」，支持勾选批量获取、删除与官方原文链接直达手动补充。
+- **Tiptap v3 双向无损研究笔记与可撤销 AI 写作**
+  - 原生存储 GFM Markdown + 自定义 `:::quote{json}` PDF 摘录卡片；支持对话中让 Agent 自主读取、新建或按标题局部修订（`append` / `replace_section` / `replace`）笔记，修改前自动保存撤销快照。
+  - 笔记页 AI 写作通过 `[[QUOTE_CARD_N]]` 确定性占位符保护结构化摘录卡片，确保 LLM 改写 100% 不丢失 PDF 溯源坐标，并支持一键撤销与 `.md` 导出。
+- **全栈性能与异步状态治理**
+  - PDF 首屏通过 `0ms` 并行二进制流加载 + `lite/fast` 快慢接口拆分 + `IntersectionObserver` 视口懒渲染 + 本地打包 Worker 优化至秒级；文献库列表剥离 ChromaDB 全表扫描并接入 TanStack Query 缓存。
+  - 对话流通过前端 `LiveRun` 后台流池与后端「首包建会话 + `finally` 断流落盘」机制，切换标签页或新建对话均不丢流式输出。
 
 ---
 
 ## 界面预览
 
-本机启动后在文献库点击 **体验只读示例**（或直接访问 `/?demo=research`），即可使用内置合成资料体验**带原文页码核对的问答**、**跨论文实验条件差异核对**与**证据不足拒答**，无需配置模型密钥。
+### 1. 文献库管理与批量治理
+统一管理本地全文 PDF 与仅摘要文献，支持服务端分桶计数、课题分组、快捷检索与自动获取 PDF 入口，底部常驻全局文献问答栏与模型切换器。
 
-![只读示例中的跨论文条件核对](docs/images/research-demo-preview.png)
+![PaperDesk 文献库工作台](docs/images/01-library.png)
 
-![电脑端文献工作区](docs/images/workspace-library-desktop.png)
+### 2. 原版 PDF 精读与阅读笔记对照
+基于 PDF.js 渲染原版学术 PDF，左侧划词三色高亮批注并记录归一化 `bbox`，右侧同步对照「高亮批注 / 阅读笔记 / 论文问答」三视图，点击原文摘录卡片可精准回跳对应页码与位置。
 
-*文献库与在线发现分离，支持分组、筛选、勾选论文进入定向问答或跨论文比较。*
+![PaperDesk 原版 PDF 精读与阅读笔记对照](docs/images/02-pdf-reader.png)
 
-![独立阅读工作区](docs/images/workspace-reader-desktop.png)
+### 3. 流式多工具 Agent 问答与证据溯源
+实时展示工具调用轨迹与耗时（如毫秒级目录大纲查询 + 混合语义与关键词检索），回答自动分层呈现「原文依据」与可交互的 `[N]` 引用徽标，支持点击跳转 PDF 原文核对。
 
-*独立阅读页集中展示索引就绪状态、精读报告、字段级原文依据与针对本文的追问。*
+![PaperDesk 流式 Agent 问答与溯源引用](docs/images/03-agent-chat.png)
 
-![明确论文范围的比较](docs/images/workspace-comparison-desktop.png)
+### 4. 研究笔记（Tiptap v3）与 PDF 高亮素材联动
+支持标准 GFM Markdown 与自定义 PDF 原文摘录卡片无损互转，右侧实时联动三色 PDF 高亮素材一键插入正文，顶部支持「AI 写作（无损保护摘录卡 + 可撤销）」与 `.md` 导出。
 
-*勾选多篇论文横向对照实验条件与字段依据，显式提示数据集、划分与评估协议差异。*
+![PaperDesk Tiptap 研究笔记与高亮素材](docs/images/04-notebook.png)
 
-![Agent 任务与左侧历史](docs/images/workspace-agent-history-desktop.png)
+### 5. 多源文献检索与常用学术网站
+支持「关键词检索 / AI 检索」双模式、8 大开放学术数据源按需勾选并发检索、多维度排序与后台保活，同时聚合 22 个主流中外文学术平台支持带词直达。
 
-*问答与多步 Agent 任务分离；左侧常驻任务历史，支持 SSE 实时步骤流与人工确认门。*
+![PaperDesk 多源文献检索与常用学术网站](docs/images/05-search.png)
 
 ---
 
-## 架构与工程设计
+## 系统架构
 
 ```mermaid
-flowchart LR
-    U[Web / CLI / MCP] --> S[共享服务与 ToolExecutor]
-    S --> AG[Function Calling Agent 循环<br/>硬护栏 · 滑动窗口 · 作用域锚定]
-    S --> L[SQLite 文献与会话账本]
-    S --> P[LangGraph 处理流水线<br/>下载 · 解析 · 抽取 · 报告 · 索引]
-    P --> V[Chroma 向量与文档库]
-    S --> Q[查询改写]
-    Q --> D[BGE-M3 向量召回]
-    Q --> B[BM25 词项召回]
-    V --> D
-    V --> B
-    D --> F[RRF 融合 / Reranker 与降级]
-    B --> F
-    F --> A[可溯源问答与独立核验]
-    S --> E[字段证据绑定 / 版本校验 / 人工复核]
-    S --> T[SSE 事件流 / JSONL 轨迹 / CallLedger]
+flowchart TB
+    subgraph FE["前端工作台 · React 19 + TypeScript 6 + Vite 8"]
+        direction LR
+        UI_Lib["文献库与 PDF 获取中心<br/>(TanStack Query)"]
+        UI_PDF["原版 PDF 阅读器<br/>(PDF.js + BBox 高亮)"]
+        UI_Chat["流式 Agent 对话<br/>(LiveRun 后台流池)"]
+        UI_Note["研究笔记编辑器<br/>(Tiptap v3 + :::quote)"]
+        UI_Search["多源文献检索<br/>(Keep-Alive 并发)"]
+    end
+
+    subgraph API["FastAPI 服务层 · 同端口托管 /api 与 web/dist"]
+        direction LR
+        Routes["6 组精简 REST / SSE 路由<br/>library · files · sessions · settings · projects_v4 · agent_stream"]
+        Jobs["后台任务执行器<br/>快速解析索引 / 批量 PDF 获取"]
+    end
+
+    subgraph CORE["核心引擎 · src/paper_agent"]
+        direction LR
+        Agent["流式 ReAct Agent<br/>(10 工具 · MAX 8 步 · 快照撤销)"]
+        RAG["跨语言混合检索<br/>(BGE-M3 + 双语 BM25 + RRF + Rerank)"]
+        Parser["版面感知解析器<br/>(PyMuPDF 双栏重排 · 表格原子块)"]
+        Discover["8 源并发检索引擎<br/>(去重融合 · hot_score · 指数退避下载)"]
+    end
+
+    subgraph STORE["本地持久层 · data/"]
+        direction LR
+        SQLite[("SQLite (library.db)<br/>文献 · 课题 · 批注 · 笔记 · 会话")]
+        Chroma[("ChromaDB (data/db)<br/>语义向量索引")]
+        FS[("本地文件存储<br/>PDF 原文 · layout.json · full_text.md")]
+    end
+
+    subgraph EXT["外部依赖（解耦配置 · 单点故障隔离）"]
+        direction LR
+        LLM["对话模型网关<br/>(OpenAI / Anthropic 兼容)"]
+        EMB["Embedding / Reranker<br/>(独立密钥 · 失败自动降级本地 BM25)"]
+        SRCS["8 大开放学术数据源<br/>(OpenAlex · S2 · Crossref · DBLP · arXiv · HF · EPMC · CORE)"]
+    end
+
+    FE -->|"REST / POST SSE"| API
+    API --> CORE
+    Agent --> RAG
+    Agent --> Discover
+    Agent --> SQLite
+    RAG --> Chroma
+    RAG --> SQLite
+    Parser --> FS
+    Discover --> SRCS
+    Agent --> LLM
+    RAG --> EMB
+    Jobs --> Parser
+    Jobs --> Discover
 ```
 
-- **后端**：Python 3.11+、FastAPI、Pydantic、SQLite、Chroma、PyMuPDF、python-docx
-- **智能体与协议**：自定义 Function Calling 运行时循环；LangGraph 编排文献批处理流水线；MCP Server（stdio）复用统一工具注册表与 HITL 确认机制
-- **检索与证据**：BGE-M3 + BM25 + RRF + BGE Reranker，支持降级回退与逐阶段诊断 trace
-- **前端**：React 19、TypeScript、Vite、SSE
+完整模块边界、10 个 Agent 工具规范、SSE 事件协议与下载冷却状态机见 **[docs/architecture.md](docs/architecture.md)**。
 
-详细模块职责与数据流说明见 [架构说明](docs/architecture.md)。Python 包名 `paper_agent`、分发名 `paper-agent` 与 CLI 命令 `pa` 保持兼容。
+---
+
+## 工程实践与架构决策
+
+以下为项目演进过程中解决的核心工程难题，完整根因分析、代码实现与权衡取舍见 **[docs/engineering.md](docs/engineering.md)**：
+
+| 领域 | 核心问题 | 关键工程解法 |
+| --- | --- | --- |
+| **Agent 架构** | 旧版前置规则分类动辄拒答，重型编排框架增加流式控制复杂度 | 收敛为自研原生 Function-Calling ReAct 循环（`stream_agent.py`），统一 SSE 协议与 10 工具闭环 |
+| **LLM 工程** | 混合推理模型（GLM / Qwen3 / R1）思考链耗尽 `max_tokens` 致空回复；多网关扩展参数报 400 | 任务分级预算（长文写作 `>= 8192`）+ 网关思考开关自动映射与会话级黑名单缓存 + `ModelAccessError` 精确拦截 |
+| **写工具安全** | Agent 改写笔记易盲改覆盖、破坏 `:::quote` 摘录卡、无法回滚 | 读-写分离 + `replace_section` 局部修改 + `[[QUOTE_CARD_N]]` 占位符保护 + 写前快照一键撤销 + 跨视图版本戳同步 |
+| **跨语言 RAG** | 中文问英文论文词面零重合；云端 Embedding/Reranker 故障阻断问答 | 通用中英科研术语降权扩展 BM25 + BGE-M3 + RRF + Reranker；双平台解耦与远程故障自动降级至本地 BM25 |
+| **全栈性能** | PDF 首屏打开耗时数十秒；335 篇文献库切页反复全量重拉 | `0ms` 并行拉流 + `lite/fast` 接口拆分 + `IntersectionObserver` 视口懒渲染；剥离 Chroma 全表扫描 + TanStack Query 缓存 |
+| **流式一致性** | 问答中途切标签或新建对话导致流式输出蒸发 | 前端 `LiveRun` 多后台流池化 + 组件保活；后端首包建会话 + `finally` 断流安全落盘 |
+| **编辑器排障** | ProseMirror 受控回灌打断中文 IME；并发保存乱序；右向左拖选断开与 Windows 光标隐身 | `lastEmittedMarkdownRef` + `externalSyncKey` 切断回灌；单调保存序号 + 创建期串行锁；动态对称 Padding 与双描边 SVG 光标 |
+
+---
+
+## 技术栈
+
+| 层级 | 技术选型 | 说明 |
+| --- | --- | --- |
+| **后端服务** | Python 3.11+ · FastAPI · Uvicorn · Typer | 同端口托管 `/api` 与 `web/dist`；本机回环同源防护 + 可选公网登录守卫 |
+| **Agent 与 RAG** | OpenAI / Anthropic SDK · ChromaDB · 自研双语 BM25 + RRF | 原生 Tool-Use 流式循环、结构化错误分类、检索全链路 Trace |
+| **文档解析与数据源** | PyMuPDF (`fitz`) · `httpx` · `python-docx` | 双栏阅读序、表格原子分块、`bbox` 坐标定位、8 源异步并发适配器 |
+| **前端工作台** | React 19 · TypeScript 6 · Vite 8 · Tailwind CSS v4 | TanStack Query v5 · PDF.js v6 · Tiptap v3 · KaTeX · Lucide |
+| **质量保障** | `pytest`（182 passed）· `oxlint` · `tsc -b` · GitHub Actions CI | Python 3.11 / 3.13 矩阵测试 + Node 22 前端 lint 与构建双通道校验 |
 
 ---
 
 ## 快速开始
 
-环境要求：Python 3.11+、Git、`uv`（仓库包含预构建前端产物，仅启动服务无需 Node.js；二次开发前端需 Node.js 20.19+ 或 22.12+）。
+### 环境要求
+
+- **Python 3.11+**（推荐使用 [`uv`](https://docs.astral.sh/uv/) 管理虚拟环境）
+- 直接运行内置已构建的 `web/dist` **无需 Node.js**；二次开发前端需 **Node.js 20+**
+
+### Windows 一键启动
+
+```powershell
+.\启动演示.ps1
+```
+
+启动后浏览器访问 `http://127.0.0.1:8000`（首次使用在左下角「设置」中配置对话模型 API Key 即可；向量/重排与学术数据源 Key 均为可选）。
+
+### 通用命令行安装与运行（macOS / Linux / Windows）
 
 ```bash
+# 1. 克隆仓库并安装后端依赖
 git clone https://github.com/yycf1/paper-research-agent.git
 cd paper-research-agent
 uv sync --locked
-```
 
-复制 `.env.example` 为 `.env` 并填写模型 API Key（Windows PowerShell 使用 `Copy-Item .env.example .env`，macOS/Linux 使用 `cp .env.example .env`）：
-
-```dotenv
-LLM_API_KEY=your_api_key_here
-```
-
-默认 `config.yaml` 配置了 DeepSeek-V3.2 对话模型、BGE-M3 嵌入模型与 BGE Reranker，均走 OpenAI 兼容端点并使用 `LLM_API_KEY`（可在 `config.yaml` 分别切换服务商，或在 Web 设置中覆盖对话模型与 Anthropic Messages 协议）。启动服务本身不触发模型调用：
-
-```bash
+# 2. 启动本机工作台服务（仅监听 127.0.0.1，免登录并开启同源防护）
 uv run pa serve --host 127.0.0.1 --port 8000 --no-login
 ```
 
-打开 <http://127.0.0.1:8000> 进入工作台（API 文档位于 <http://127.0.0.1:8000/docs>）。本地运行数据默认保存在 `.gitignore` 忽略的 `data/` 目录中。Windows 下也可直接运行 `powershell -ExecutionPolicy Bypass -File .\启动演示.ps1`。面向远程或反向代理部署时请移除 `--no-login` 以启用内置登录守卫。详见 [使用指南](docs/usage.md)。
+> 可选：复制 `.env.example` 为 `.env` 填入环境变量，或直接通过 Web「设置」页可视化管理（密钥保存在被 `.gitignore` 忽略的 `data/settings.json` 中）。
 
----
-
-## 无需密钥的离线体验
-
-1. **Web 只读示例**：启动服务后访问 `http://127.0.0.1:8000/?demo=research`，可直接体验带页码的原文核对与跨论文条件比较。
-2. **CLI 离线证据诊断**：使用随仓库提供的合成语料运行 BM25 证据诊断与版本校验，无需调用任何外部 API：
+### 前端开发与自动化测试
 
 ```bash
-uv run pa eval-evidence \
-  --dataset examples/offline-evidence/cases.json \
-  --snapshot examples/offline-evidence/corpus.json \
-  --mode bm25 --k 2 \
-  --output data/evidence-eval/offline-demo.json
-```
-
----
-
-## 评测与验证
-
-### 1. 检索组件消融（开发集对照）
-
-在本地 1,093 个索引片段、25 道带章节标注的按篇限定检索题（[eval/evalset.json](eval/evalset.json)）上，使用 `scripts/benchmark_retrieval.py` 实测各检索策略对照（原始数据见 [docs/retrieval_benchmark.json](docs/retrieval_benchmark.json)）：
-
-| 策略 | Hit@1 | Hit@3 | Hit@5 | Hit@8 | MRR | nDCG@8 |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| 纯向量（BGE-M3） | 0.52 | 0.80 | 0.92 | 1.00 | 0.679 | 0.733 |
-| 纯 BM25 | 0.12 | 0.24 | 0.32 | 0.40 | 0.202 | 0.250 |
-| 混合召回（RRF） | 0.40 | 0.76 | 0.92 | 0.96 | 0.590 | 0.671 |
-| **混合 + 重排（BGE Reranker）** | **0.60** | **0.84** | **0.92** | 0.92 | **0.733** | **0.765** |
-
-> **观察与取舍**：混合 + 重排显著提升了靠前排序质量（Hit@1 `0.52 → 0.60`、MRR `0.679 → 0.733`、nDCG@8 `0.733 → 0.765`），但在中英跨语言提问场景下纯 BM25 词项重合度偏低，RRF 阶段引入了部分噪声并使 Hit@8 从 1.00 略降至 0.92。可通过 `uv run python scripts/benchmark_retrieval.py` 在自有语料上复现上述消融。
-
-### 2. 自动化测试与质量保障
-
-- **后端回归测试**：涵盖解析覆盖、内容/配置版本校验、向量库并发初始化与写入回滚、检索作用域、引用结构校验与修复、字段证据绑定、Agent 护栏与独立验收、MCP 确认门及 Web API 认证/任务流。
-- **持续集成**：GitHub Actions 在 Linux 环境下矩阵运行 Python 3.11 / 3.13 `pytest`、CLI 冒烟、离线证据诊断以及 Node 22 前端 `lint` 与生产构建（状态见顶部 CI 徽章）。
-- **详细验证与边界说明**：见 [验证记录](docs/validation.md) 与 [研究助手改造对比](docs/research-assistant-validation.md)。
-
-### 3. 已知边界
-
-- **引用与语义分离**：引用定位正确仅证明片段归属与逐字摘录一致，语义支持仍需结合原文复核；自动字段匹配默认保持 `unverified`，未确认实验口径时不按裸值排名。
-- **长文与扫描页**：长文结构抽取与报告默认采用有预算的分段窗口并显式记录覆盖/遗漏范围（详见 [文献覆盖说明](docs/document-coverage.md)）；默认关闭独立 OCR 服务，复杂跨页表格还原尚在持续改进。
-- **检索规模与执行隔离**：当前 BM25 面向个人库规模在内存实时计分，未针对超大规模语料建立持久化倒排索引；复现代码执行使用工作区白名单与本机子进程超时限制，暂未接入容器级隔离，请仅在确认可信代码后放行。
-
----
-
-## 本地开发
-
-```bash
-# 后端测试
-uv sync --locked --dev
+# 后端全量测试（离线夹具 + Mock，不消耗真实模型 API 费用）
 uv run pytest -q
-uv run pa --help
 
-# 前端检查与构建
+# 前端开发、静态检查与生产构建
 cd web
 npm ci
-npm run lint
-npm run build
+npm run dev      # 开发模式（Vite HMR）
+npm run lint     # oxlint 静态检查
+npm run build    # TypeScript 编译检查 + 生产构建至 web/dist
 ```
 
-## 文档导航
+---
 
-| 文档 | 说明 |
-| --- | --- |
-| [架构说明](docs/architecture.md) | 模块职责、生命周期状态机、Agent 护栏、RAG 与字段绑定数据流 |
-| [使用指南](docs/usage.md) | 安装、模型配置、Web / CLI / MCP 用法与常见问题 |
-| [五分钟演示](docs/demo.md) | 免 Key 演示路径、完整研究流程与设计取舍 |
-| [任务验收与调用观测](docs/agent-outcomes-and-usage.md) | 验收条件契约、CallLedger 用量观测与轨迹回读 |
-| [证据级评测说明](docs/evidence-evaluation.md) | 逐阶段候选诊断、失败分类与人工复核机制 |
-| [字段证据绑定说明](docs/field-evidence.md) | 引用定位与语义支持解耦、版本校验与人工复核格式 |
-| [验证记录](docs/validation.md) | 自动化测试、检索消融、下载可靠性与已知限制汇总 |
-| [工程踩坑记录](docs/lessons.md) | 外部数据源降级、解析边界与 Agent 工程实践总结 |
+## 项目结构
 
-欢迎通过 Issue 反馈问题，提交前请参考 [贡献说明](CONTRIBUTING.md)。
+```text
+paper-research-agent/
+├── src/paper_agent/              # 后端核心（64 个 Python 模块）
+│   ├── agent/stream_agent.py     # 流式 Function-Calling ReAct Agent 内核（10 工具）
+│   ├── rag/                      # 混合检索（hybrid / embedder / reranker / splitter / vectorstore / tracing）
+│   ├── parsing/                  # PyMuPDF 版面感知 PDF 解析与 DOCX 解析
+│   ├── sources/                  # 8 个开放学术数据源统一适配器（OpenAlex / S2 / Crossref / DBLP / arXiv / HF / EPMC / CORE）
+│   ├── services/                 # 多源检索、下载冷却策略、快速入库、跨篇对比、AI 写作与导出
+│   ├── server/                   # FastAPI 工厂、6 组核心路由、同源/登录守卫、后台任务执行器
+│   ├── cli/                      # 精简 CLI 入口（pa serve / pa version）
+│   └── llm.py / library.py / projects.py / chatstore.py
+├── web/src/v4/                   # 前端工作台（29 个 TS/TSX 模块）
+│   ├── pages/                    # LibraryView / ChatView / NotebookView / SearchView / SettingsView
+│   ├── components/               # PdfReaderView / PdfFetchModal / NotebookEditor / Chat*Card / ConfirmDialog
+│   └── api.ts / notebookMarkdown.ts / academicPortals.ts / paperLinks.ts
+├── tests/                        # 182 条自动化测试（路由、Agent、混合检索、解析、下载策略、源解析）
+├── docs/                         # 架构设计、工程实践与界面预览
+└── .github/workflows/ci.yml      # Python 3.11/3.13 + Node 22 双通道 CI
+```
+
+---
+
+## 工程边界说明
+
+- **本地优先与隐私边界**：全部运行数据（`data/library.db`、`data/db/`、PDF 原文与 `data/settings.json`）均落盘于本地 `data/` 目录且严格排除在 Git 之外，不会向第三方同步个人文献库。
+- **反静默降级与诚实容错**：对话模型欠费、失效或不支持工具调用时抛出结构化 `ModelAccessError` 引导切换，不静默替换低配模型；远程 Embedding / Reranker 不可用时自动降级本地 BM25 并在检索 trace 中显式记录。
+- **合规获取全文**：PDF 自动获取仅访问开放获取（OA）链接与合法开放仓储，遇到机构订阅墙或人机验证时记录状态并引导用户通过官方原文链接自行获取上传，不绕过任何付费墙或反爬验证。
+
+---
+
+## 延伸文档
+
+- [系统架构与协议设计（docs/architecture.md）](docs/architecture.md)
+- [工程实践与架构决策记录（docs/engineering.md）](docs/engineering.md)
+- [领域词汇表（CONTEXT.md）](CONTEXT.md)
+- [贡献指南与开发规范（CONTRIBUTING.md）](CONTRIBUTING.md)
