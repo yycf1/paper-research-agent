@@ -1,0 +1,216 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 680" width="1200" height="680" role="img" aria-labelledby="arch-title arch-desc">
+  <title id="arch-title">PaperDesk 系统架构图</title>
+  <desc id="arch-desc">PaperDesk 本地优先个人科研文献管理与可溯源流式 Agent 工作台分层架构图。</desc>
+
+  <defs>
+    <style>
+      .font {
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+      }
+      .title { font-size: 19px; font-weight: 700; fill: #0F172A; }
+      .subtitle { font-size: 12px; font-weight: 400; fill: #64748B; }
+      .zone-title { font-size: 12.5px; font-weight: 700; fill: #334155; }
+      .zone-sub { font-size: 11px; font-weight: 400; fill: #64748B; }
+      .tier-title { font-size: 12.5px; font-weight: 700; }
+      .tier-sub { font-size: 11px; font-weight: 400; fill: #64748B; }
+      .card-title { font-size: 12.5px; font-weight: 600; fill: #0F172A; }
+      .card-sub { font-size: 10.5px; font-weight: 400; fill: #64748B; }
+      .ext-title { font-size: 13px; font-weight: 700; fill: #0F172A; }
+      .ext-line { font-size: 10.5px; font-weight: 400; fill: #475569; }
+      .pill-text { font-size: 10.5px; font-weight: 600; }
+      .edge-label { font-size: 10.5px; font-weight: 500; fill: #475569; }
+    </style>
+
+    <filter id="card-shadow" x="-4%" y="-4%" width="108%" height="114%">
+      <feDropShadow dx="0" dy="1" stdDeviation="2" flood-color="#0F172A" flood-opacity="0.05"/>
+    </filter>
+  </defs>
+
+  <!-- Outer Card Background (crisp on both GitHub light & dark themes) -->
+  <rect x="1" y="1" width="1198" height="678" rx="16" fill="#FFFFFF" stroke="#E2E8F0" stroke-width="1.5"/>
+
+  <!-- Top Header -->
+  <text x="34" y="42" class="font title">PaperDesk 系统架构</text>
+  <line x1="210" y1="28" x2="210" y2="44" stroke="#CBD5E1" stroke-width="1.2"/>
+  <text x="224" y="41" class="font subtitle">本地优先 · 10 工具流式 ReAct Agent · 跨语言混合检索 · 8 源学术检索</text>
+  <rect x="1032" y="23" width="136" height="26" rx="13" fill="#F1F5F9" stroke="#E2E8F0" stroke-width="1"/>
+  <text x="1100" y="40" text-anchor="middle" class="font pill-text" fill="#334155">v4 · Local-First</text>
+
+  <!-- ==================== LEFT ZONE: LOCAL WORKSPACE ==================== -->
+  <rect x="32" y="68" width="836" height="580" rx="14" fill="#F8FAFC" stroke="#E2E8F0" stroke-width="1.2"/>
+  <text x="50" y="92" class="font zone-title">本地运行环境</text>
+  <text x="140" y="92" class="font zone-sub">单端口托管 /api 与静态前端 · 个人文献库与密钥严格隔离于本地 data/</text>
+
+  <!-- Tier 1: Frontend Workbench (y=106..208) -->
+  <g filter="url(#card-shadow)">
+    <rect x="48" y="106" width="804" height="102" rx="10" fill="#FFFFFF" stroke="#DBEAFE" stroke-width="1.2"/>
+    <path d="M 52 106 L 54 106 L 54 208 L 52 208 Q 48 208 48 204 L 48 110 Q 48 106 52 106 Z" fill="#3B82F6"/>
+  </g>
+  <text x="66" y="128" class="font tier-title" fill="#1D4ED8">前端工作台</text>
+  <text x="142" y="128" class="font tier-sub">React 19 · TypeScript 6 · Vite 8 · Tailwind v4</text>
+
+  <!-- Tier 1 Cards (5 x 144px, gap 12px) -->
+  <g>
+    <rect x="66" y="140" width="144" height="54" rx="8" fill="#F8FAFF" stroke="#DBEAFE" stroke-width="1"/>
+    <text x="138" y="163" text-anchor="middle" class="font card-title">文献库与获取</text>
+    <text x="138" y="181" text-anchor="middle" class="font card-sub">TanStack Query</text>
+
+    <rect x="222" y="140" width="144" height="54" rx="8" fill="#F8FAFF" stroke="#DBEAFE" stroke-width="1"/>
+    <text x="294" y="163" text-anchor="middle" class="font card-title">原版 PDF 阅读</text>
+    <text x="294" y="181" text-anchor="middle" class="font card-sub">PDF.js · BBox 定位</text>
+
+    <rect x="378" y="140" width="144" height="54" rx="8" fill="#F8FAFF" stroke="#DBEAFE" stroke-width="1"/>
+    <text x="450" y="163" text-anchor="middle" class="font card-title">流式 Agent 问答</text>
+    <text x="450" y="181" text-anchor="middle" class="font card-sub">LiveRun 后台流池</text>
+
+    <rect x="534" y="140" width="144" height="54" rx="8" fill="#F8FAFF" stroke="#DBEAFE" stroke-width="1"/>
+    <text x="606" y="163" text-anchor="middle" class="font card-title">研究笔记编辑</text>
+    <text x="606" y="181" text-anchor="middle" class="font card-sub">Tiptap v3 · 摘录卡</text>
+
+    <rect x="690" y="140" width="144" height="54" rx="8" fill="#F8FAFF" stroke="#DBEAFE" stroke-width="1"/>
+    <text x="762" y="163" text-anchor="middle" class="font card-title">多源文献检索</text>
+    <text x="762" y="181" text-anchor="middle" class="font card-sub">Keep-Alive 并发</text>
+  </g>
+
+  <!-- Connector: Tier 1 <-> Tier 2 (y=208..254, explicit crisp arrowheads) -->
+  <line x1="450" y1="215" x2="450" y2="247" stroke="#64748B" stroke-width="1.5"/>
+  <polygon points="450,209 445.5,216 454.5,216" fill="#64748B"/>
+  <polygon points="450,253 445.5,246 454.5,246" fill="#64748B"/>
+  <rect x="374" y="220" width="152" height="22" rx="11" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1"/>
+  <text x="450" y="235" text-anchor="middle" class="font edge-label">REST / POST-SSE 流</text>
+
+  <!-- Tier 2: FastAPI Service Layer (y=254..348) -->
+  <g filter="url(#card-shadow)">
+    <rect x="48" y="254" width="804" height="94" rx="10" fill="#FFFFFF" stroke="#E0E7FF" stroke-width="1.2"/>
+    <path d="M 52 254 L 54 254 L 54 348 L 52 348 Q 48 348 48 344 L 48 258 Q 48 254 52 254 Z" fill="#6366F1"/>
+  </g>
+  <text x="66" y="276" class="font tier-title" fill="#4338CA">FastAPI 服务层</text>
+  <text x="172" y="276" class="font tier-sub">同源 / 登录守卫 · 静态资源分级缓存 · 统一错误拦截</text>
+
+  <g>
+    <rect x="66" y="288" width="484" height="48" rx="8" fill="#FAFAFF" stroke="#E0E7FF" stroke-width="1"/>
+    <text x="308" y="309" text-anchor="middle" class="font card-title">6 组核心 API 路由</text>
+    <text x="308" y="326" text-anchor="middle" class="font card-sub">library · files · sessions · settings · projects_v4 · agent_stream</text>
+
+    <rect x="562" y="288" width="272" height="48" rx="8" fill="#FAFAFF" stroke="#E0E7FF" stroke-width="1"/>
+    <text x="698" y="309" text-anchor="middle" class="font card-title">后台异步任务池</text>
+    <text x="698" y="326" text-anchor="middle" class="font card-sub">快速解析建库 · 批量 PDF 获取</text>
+  </g>
+
+  <!-- Orthogonal Bus: Tier 2 -> Tier 3 (y=348..388, explicit crisp arrowheads) -->
+  <path d="M 308 348 L 308 366 M 698 348 L 698 366 M 157.5 366 L 742.5 366" fill="none" stroke="#64748B" stroke-width="1.5"/>
+  <line x1="157.5" y1="366" x2="157.5" y2="381" stroke="#64748B" stroke-width="1.5"/>
+  <polygon points="157.5,387 153,380 162,380" fill="#64748B"/>
+  <line x1="352.5" y1="366" x2="352.5" y2="381" stroke="#64748B" stroke-width="1.5"/>
+  <polygon points="352.5,387 348,380 357,380" fill="#64748B"/>
+  <line x1="547.5" y1="366" x2="547.5" y2="381" stroke="#64748B" stroke-width="1.5"/>
+  <polygon points="547.5,387 543,380 552,380" fill="#64748B"/>
+  <line x1="742.5" y1="366" x2="742.5" y2="381" stroke="#64748B" stroke-width="1.5"/>
+  <polygon points="742.5,387 738,380 747,380" fill="#64748B"/>
+
+  <!-- Tier 3: Core Engine Layer (y=388..494) -->
+  <g filter="url(#card-shadow)">
+    <rect x="48" y="388" width="804" height="106" rx="10" fill="#FFFFFF" stroke="#CCFBF1" stroke-width="1.2"/>
+    <path d="M 52 388 L 54 388 L 54 494 L 52 494 Q 48 494 48 490 L 48 392 Q 48 388 52 388 Z" fill="#0D9488"/>
+  </g>
+  <text x="66" y="410" class="font tier-title" fill="#0F766E">核心业务引擎</text>
+  <text x="156" y="410" class="font tier-sub">src/paper_agent · 解耦模块化编排</text>
+
+  <!-- Tier 3 Cards (4 x 183px, gap 12px) -->
+  <g>
+    <rect x="66" y="422" width="183" height="58" rx="8" fill="#F0FDFA" stroke="#CCFBF1" stroke-width="1"/>
+    <text x="157.5" y="446" text-anchor="middle" class="font card-title">流式 ReAct Agent</text>
+    <text x="157.5" y="465" text-anchor="middle" class="font card-sub">10 工具 · 8 步 · 撤销快照</text>
+
+    <rect x="261" y="422" width="183" height="58" rx="8" fill="#F0FDFA" stroke="#CCFBF1" stroke-width="1"/>
+    <text x="352.5" y="446" text-anchor="middle" class="font card-title">跨语言混合检索</text>
+    <text x="352.5" y="465" text-anchor="middle" class="font card-sub">向量 + 双语 BM25 + RRF</text>
+
+    <rect x="456" y="422" width="183" height="58" rx="8" fill="#F0FDFA" stroke="#CCFBF1" stroke-width="1"/>
+    <text x="547.5" y="446" text-anchor="middle" class="font card-title">版面感知解析</text>
+    <text x="547.5" y="465" text-anchor="middle" class="font card-sub">PyMuPDF 双栏 · 表格块</text>
+
+    <rect x="651" y="422" width="183" height="58" rx="8" fill="#F0FDFA" stroke="#CCFBF1" stroke-width="1"/>
+    <text x="742.5" y="446" text-anchor="middle" class="font card-title">多源检索与获取</text>
+    <text x="742.5" y="465" text-anchor="middle" class="font card-sub">8 源融合 · 指数退避冷却</text>
+  </g>
+
+  <!-- Orthogonal Bus: Tier 3 -> Tier 4 (y=494..532, explicit crisp arrowheads) -->
+  <path d="M 157.5 494 L 157.5 511 M 352.5 494 L 352.5 511 M 547.5 494 L 547.5 511 M 742.5 494 L 742.5 511 M 157.5 511 L 742.5 511" fill="none" stroke="#64748B" stroke-width="1.5"/>
+  <line x1="190" y1="511" x2="190" y2="525" stroke="#64748B" stroke-width="1.5"/>
+  <polygon points="190,531 185.5,524 194.5,524" fill="#64748B"/>
+  <line x1="450" y1="511" x2="450" y2="525" stroke="#64748B" stroke-width="1.5"/>
+  <polygon points="450,531 445.5,524 454.5,524" fill="#64748B"/>
+  <line x1="710" y1="511" x2="710" y2="525" stroke="#64748B" stroke-width="1.5"/>
+  <polygon points="710,531 705.5,524 714.5,524" fill="#64748B"/>
+
+  <!-- Tier 4: Local Storage Layer (y=532..632) -->
+  <g filter="url(#card-shadow)">
+    <rect x="48" y="532" width="804" height="100" rx="10" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.2"/>
+    <path d="M 52 532 L 54 532 L 54 632 L 52 632 Q 48 632 48 628 L 48 536 Q 48 532 52 532 Z" fill="#475569"/>
+  </g>
+  <text x="66" y="554" class="font tier-title" fill="#334155">本地持久层</text>
+  <text x="144" y="554" class="font tier-sub">data/ 目录（全部本地落盘，不纳入 Git 版本控制）</text>
+
+  <!-- Tier 4 Cards (3 x 248px, gap 12px) -->
+  <g>
+    <rect x="66" y="566" width="248" height="52" rx="8" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1"/>
+    <text x="190" y="588" text-anchor="middle" class="font card-title">SQLite · library.db</text>
+    <text x="190" y="606" text-anchor="middle" class="font card-sub">文献 · 课题 · 批注 · 笔记 · 会话</text>
+
+    <rect x="326" y="566" width="248" height="52" rx="8" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1"/>
+    <text x="450" y="588" text-anchor="middle" class="font card-title">ChromaDB · data/db</text>
+    <text x="450" y="606" text-anchor="middle" class="font card-sub">语义向量索引与嵌入版本校验</text>
+
+    <rect x="586" y="566" width="248" height="52" rx="8" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1"/>
+    <text x="710" y="588" text-anchor="middle" class="font card-title">本地文件存储</text>
+    <text x="710" y="606" text-anchor="middle" class="font card-sub">PDF 原文 · layout.json · Markdown</text>
+  </g>
+
+  <!-- ==================== RIGHT ZONE: EXTERNAL SERVICES ==================== -->
+  <rect x="928" y="68" width="240" height="580" rx="14" fill="#FFFDF5" stroke="#FDE68A" stroke-width="1.3"/>
+  <text x="946" y="92" class="font zone-title" fill="#92400E">外部解耦服务</text>
+  <text x="946" y="110" class="font zone-sub" fill="#B45309">独立配置 · 单点故障隔离</text>
+
+  <!-- Ext 1: LLM Gateway (y=138..276, center 207) -->
+  <g filter="url(#card-shadow)">
+    <rect x="946" y="138" width="204" height="138" rx="10" fill="#FFFFFF" stroke="#FDE68A" stroke-width="1.2"/>
+  </g>
+  <rect x="962" y="155" width="72" height="20" rx="10" fill="#FEF3C7"/>
+  <text x="998" y="169" text-anchor="middle" class="font pill-text" fill="#B45309">LLM 推理</text>
+  <text x="962" y="200" class="font ext-title">对话模型网关</text>
+  <text x="962" y="224" class="font ext-line">OpenAI / Anthropic 兼容</text>
+  <text x="962" y="244" class="font ext-line">思考预算适配 · 异常拦截</text>
+
+  <!-- Ext 2: Embedding / Reranker (y=302..440, center 371) -->
+  <g filter="url(#card-shadow)">
+    <rect x="946" y="302" width="204" height="138" rx="10" fill="#FFFFFF" stroke="#A7F3D0" stroke-width="1.2"/>
+  </g>
+  <rect x="962" y="319" width="96" height="20" rx="10" fill="#ECFDF5"/>
+  <text x="1010" y="333" text-anchor="middle" class="font pill-text" fill="#047857">检索增强 · 可选</text>
+  <text x="962" y="364" class="font ext-title">Embedding / Reranker</text>
+  <text x="962" y="388" class="font ext-line">独立端点与 API Key 配置</text>
+  <text x="962" y="408" class="font ext-line">故障自动降级至本地 BM25</text>
+
+  <!-- Ext 3: 8 Academic Sources (y=466..604, center 535) -->
+  <g filter="url(#card-shadow)">
+    <rect x="946" y="466" width="204" height="138" rx="10" fill="#FFFFFF" stroke="#BFDBFE" stroke-width="1.2"/>
+  </g>
+  <rect x="962" y="483" width="90" height="20" rx="10" fill="#EFF6FF"/>
+  <text x="1007" y="497" text-anchor="middle" class="font pill-text" fill="#1D4ED8">学术检索 · 8 源</text>
+  <text x="962" y="528" class="font ext-title">开放学术数据源</text>
+  <text x="962" y="552" class="font ext-line">OpenAlex · S2 · Crossref</text>
+  <text x="962" y="572" class="font ext-line">DBLP · arXiv · HF · EPMC · CORE</text>
+
+  <!-- ==================== GUTTER BUS: CORE ENGINE -> EXTERNAL ==================== -->
+  <!-- Drawn after right container so clean arrows point directly into each external card -->
+  <path d="M 852 441 L 898 441 M 898 207 L 898 535" fill="none" stroke="#D97706" stroke-width="1.6"/>
+  <line x1="898" y1="207" x2="939" y2="207" stroke="#D97706" stroke-width="1.6"/>
+  <polygon points="945,207 938,202.5 938,211.5" fill="#D97706"/>
+  <line x1="898" y1="371" x2="939" y2="371" stroke="#D97706" stroke-width="1.6"/>
+  <polygon points="945,371 938,366.5 938,375.5" fill="#D97706"/>
+  <line x1="898" y1="535" x2="939" y2="535" stroke="#D97706" stroke-width="1.6"/>
+  <polygon points="945,535 938,530.5 938,539.5" fill="#D97706"/>
+  <circle cx="898" cy="441" r="3" fill="#D97706"/>
+  <circle cx="898" cy="371" r="3" fill="#D97706"/>
+</svg>

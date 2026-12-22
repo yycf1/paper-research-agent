@@ -70,59 +70,7 @@ PaperDesk 不是简单的“向量库 + Chat 包装壳”，而是针对科研�
 
 ## 系统架构
 
-```mermaid
-flowchart TB
-    subgraph FE["前端工作台 · React 19 + TypeScript 6 + Vite 8"]
-        direction LR
-        UI_Lib["文献库与 PDF 获取中心<br/>(TanStack Query)"]
-        UI_PDF["原版 PDF 阅读器<br/>(PDF.js + BBox 高亮)"]
-        UI_Chat["流式 Agent 对话<br/>(LiveRun 后台流池)"]
-        UI_Note["研究笔记编辑器<br/>(Tiptap v3 + :::quote)"]
-        UI_Search["多源文献检索<br/>(Keep-Alive 并发)"]
-    end
-
-    subgraph API["FastAPI 服务层 · 同端口托管 /api 与 web/dist"]
-        direction LR
-        Routes["6 组精简 REST / SSE 路由<br/>library · files · sessions · settings · projects_v4 · agent_stream"]
-        Jobs["后台任务执行器<br/>快速解析索引 / 批量 PDF 获取"]
-    end
-
-    subgraph CORE["核心引擎 · src/paper_agent"]
-        direction LR
-        Agent["流式 ReAct Agent<br/>(10 工具 · MAX 8 步 · 快照撤销)"]
-        RAG["跨语言混合检索<br/>(BGE-M3 + 双语 BM25 + RRF + Rerank)"]
-        Parser["版面感知解析器<br/>(PyMuPDF 双栏重排 · 表格原子块)"]
-        Discover["8 源并发检索引擎<br/>(去重融合 · hot_score · 指数退避下载)"]
-    end
-
-    subgraph STORE["本地持久层 · data/"]
-        direction LR
-        SQLite[("SQLite (library.db)<br/>文献 · 课题 · 批注 · 笔记 · 会话")]
-        Chroma[("ChromaDB (data/db)<br/>语义向量索引")]
-        FS[("本地文件存储<br/>PDF 原文 · layout.json · full_text.md")]
-    end
-
-    subgraph EXT["外部依赖（解耦配置 · 单点故障隔离）"]
-        direction LR
-        LLM["对话模型网关<br/>(OpenAI / Anthropic 兼容)"]
-        EMB["Embedding / Reranker<br/>(独立密钥 · 失败自动降级本地 BM25)"]
-        SRCS["8 大开放学术数据源<br/>(OpenAlex · S2 · Crossref · DBLP · arXiv · HF · EPMC · CORE)"]
-    end
-
-    FE -->|"REST / POST SSE"| API
-    API --> CORE
-    Agent --> RAG
-    Agent --> Discover
-    Agent --> SQLite
-    RAG --> Chroma
-    RAG --> SQLite
-    Parser --> FS
-    Discover --> SRCS
-    Agent --> LLM
-    RAG --> EMB
-    Jobs --> Parser
-    Jobs --> Discover
-```
+![PaperDesk 系统架构](docs/images/architecture.svg)
 
 完整模块边界、10 个 Agent 工具规范、SSE 事件协议与下载冷却状态机见 **[docs/architecture.md](docs/architecture.md)**。
 

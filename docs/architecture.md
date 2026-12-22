@@ -6,6 +6,8 @@ PaperDesk 是面向个人科研场景的本地优先文献阅读与智能体工�
 
 ## 1. 总体分层与模块职责
 
+![PaperDesk 系统架构](images/architecture.svg)
+
 | 层级 | 关键路径 | 职责边界 |
 | --- | --- | --- |
 | 启动入口 | `src/paper_agent/cli/core.py`、`启动演示.ps1` | 仅保留 `pa serve` 与 `pa version`；同端口托管 `/api` 与 `web/dist` 静态产物 |
@@ -27,27 +29,25 @@ PaperDesk 是面向个人科研场景的本地优先文献阅读与智能体工�
 
 ```mermaid
 sequenceDiagram
-    participant U as 用户界面 (ChatView / LiveRun)
-    participant R as FastAPI (/api/agent/stream)
-    participant A as StreamAgent (ReAct Loop)
-    participant T as 10 个本地/外部工具
-    participant DB as SQLite (chat_sessions)
+    participant U as 前端 (ChatView)
+    participant R as FastAPI (SSE)
+    participant A as StreamAgent
+    participant T as 工具集 (10 Tools)
+    participant DB as SQLite
 
-    U->>R: POST /api/agent/stream (message, scope, model)
-    R->>DB: 首包立即创建/确认 session_id
-    R-->>U: SSE event: session
-    R->>A: 启动流式工具循环 (step = 1..8)
-    loop 最多 MAX_TOOL_STEPS = 8 步
-        A-->>U: SSE event: thinking (如有思考链)
-        A->>T: 自主发起 Function Call
-        A-->>U: SSE event: step_start
-        T-->>A: 返回结构化证据 / 对比表 / 检索结果 / 笔记快照
-        A-->>U: SSE event: step_done + citations / comparison / discovery / note_action
+    U->>R: POST /api/agent/stream
+    R->>DB: 首包创建 session_id
+    R-->>U: event: session
+    R->>A: 启动 ReAct 循环
+    loop 最多 8 步
+        A-->>U: thinking / step_start
+        A->>T: Function Call
+        T-->>A: 证据 / 卡片 / 笔记快照
+        A-->>U: step_done + 结构化卡片
     end
-    A-->>U: SSE event: token (流式正文：原文依据 [N] + 延伸分析)
-    A-->>U: SSE event: done
-    Note over R,DB: finally 块保障：无论正常结束还是客户端中途断开，<br/>均将已生成的正文、引用、步骤与精简后的卡片安全落盘
-    R->>DB: 持久化本轮消息与结构化元数据
+    A-->>U: token 流式输出 → done
+    Note over R,DB: finally 块保障：正常结束或中途断流均落盘
+    R->>DB: 持久化消息与元数据
 ```
 
 ### 2.2 Agent 工具清单（10 工具闭环）
@@ -86,16 +86,14 @@ sequenceDiagram
 
 ```mermaid
 flowchart LR
-    Q["用户查询 Query<br/>(中文或英文)"] --> V["visible_paper_ids<br/>过滤软删除与作用域"]
-    V --> SP["稀疏召回 · 本地 BM25<br/>中英学术术语扩展 (_EXPANSION_WEIGHT=0.5)<br/>标题加权 + 内存倒排缓存"]
-    V --> DE{"稠密召回 · BGE-M3<br/>校验 embedding_state 版本"}
-    DE -->|"正常"| FUSE["RRF 融合去重<br/>(Reciprocal Rank Fusion)"]
-    DE -->|"API 超时 / 欠费 / 断网"| FB["自动降级：仅保留 BM25<br/>并在 trace.errors 记录"]
-    SP --> FUSE
-    SP --> FB
-    FUSE --> RR{"BGE-Reranker 精排"}
-    RR -->|"正常"| OUT["Top-K 高相关原文块<br/>+ 同步融合研究笔记与高亮批注"]
-    RR -->|"服务异常"| OUT
+    Q["用户查询"] --> V["作用域与软删过滤"]
+    V --> SP["本地 BM25<br/>中英术语扩展"]
+    V --> DE["BGE-M3 向量召回"]
+    SP --> FUSE["RRF 融合去重"]
+    DE -->|正常| FUSE
+    DE -.->|故障降级| FB["仅保留本地 BM25"]
+    FUSE --> RR["BGE-Reranker 精排"]
+    RR --> OUT["Top-K 原文 + 笔记/批注"]
     FB --> OUT
 ```
 
@@ -145,15 +143,15 @@ flowchart LR
 
 ```mermaid
 stateDiagram-v2
-    [*] --> 可尝试: 含 PDF 直链 / DOI / 可查 OA 源
-    [*] --> 需手动补充: 无任何 OA 全文线索
-    可尝试 --> 已获取全文: 下载成功并校验为合法 PDF<br/>(失败账清零 + 触发快速解析索引)
-    可尝试 --> 瞬时冷却: 网络超时 / HTTP 429 / 5xx / 人机验证
-    可尝试 --> 永久受限: 来源拒绝 (401/403 订阅墙) / 无可用副本
-    瞬时冷却 --> 可尝试: 退避到期 (15min × 2^(n-1), 上限 7 天)<br/>或用户显式勾选重试
-    瞬时冷却 --> 需手动补充: 累计失败 >= 4 次
-    永久受限 --> 需手动补充: 来源拒绝 >= 2 次 (7 天内不自动重试)
-    需手动补充 --> 已获取全文: 通过官方链接获取后手动上传<br/>(失败账清零)
+    [*] --> 可尝试: 含 OA 线索
+    [*] --> 需手动补充: 无 OA 线索
+    可尝试 --> 已获取全文: 下载并校验 PDF
+    可尝试 --> 瞬时冷却: 超时 / 429 / 5xx
+    可尝试 --> 永久受限: 来源拒绝 (401/403)
+    瞬时冷却 --> 可尝试: 退避到期 / 手动重试
+    瞬时冷却 --> 需手动补充: 失败 ≥ 4 次
+    永久受限 --> 需手动补充: 拒载 ≥ 2 次
+    需手动补充 --> 已获取全文: 官方链接手动上传
 ```
 
 ---
