@@ -44,6 +44,7 @@ class JobRegistry:
         self.db_path = db_path
         self._lock = threading.RLock()
         self._jobs: dict[str, Job] = {}
+        self._cancelled: set[str] = set()
         db_path.parent.mkdir(parents=True, exist_ok=True)
         with sqlite3.connect(db_path) as conn:
             conn.execute("CREATE TABLE IF NOT EXISTS jobs (id TEXT PRIMARY KEY, payload TEXT NOT NULL)")
@@ -75,16 +76,35 @@ class JobRegistry:
             try:
                 extra = fn(job.result) or {}
                 job.result.update(extra)
-                job.status = "done"
+                cancelled = self.is_cancelled(job.id) or bool(job.result.get("cancel_requested"))
+                job.status = "cancelled" if cancelled else "done"
             except Exception as exc:
                 job.status = "error"
                 job.error = f"{type(exc).__name__}: {exc}"[:1000]
             finally:
+                with self._lock:
+                    self._cancelled.discard(job.id)
                 job.finished_at = time.time()
                 self.save(job)
 
         threading.Thread(target=run, daemon=True).start()
         return job
+
+    def request_cancel(self, job_id: str) -> Job | None:
+        """协作式请求停止正在运行的任务（当前处理中的单篇结束后停止剩余项）。"""
+        with self._lock:
+            job = self._jobs.get(job_id)
+            if job is None:
+                return None
+            if job.status != "running":
+                return job
+            self._cancelled.add(job_id)
+            job.result["cancel_requested"] = True
+            return job
+
+    def is_cancelled(self, job_id: str) -> bool:
+        with self._lock:
+            return job_id in self._cancelled
 
     def get(self, job_id: str) -> Job | None:
         with self._lock:
@@ -94,6 +114,7 @@ class JobRegistry:
         """删除任务记录（内存表 + jobs.db 行）；running 任务由调用方拒绝。"""
         with self._lock:
             job = self._jobs.pop(job_id, None)
+            self._cancelled.discard(job_id)
         if job is None:
             return False
         with sqlite3.connect(self.db_path, timeout=30) as conn:
@@ -102,7 +123,7 @@ class JobRegistry:
 
     def list_jobs(self) -> list[Job]:
         with self._lock:
-            return list(self._jobs.values())
+            return sorted(self._jobs.values(), key=lambda j: j.started_at, reverse=True)
 
 
 _REGISTRIES: dict[str, JobRegistry] = {}

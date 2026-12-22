@@ -1,9 +1,5 @@
-"""Agent 模式：function-calling 主循环与工具执行器（M14）。
+"""v4 统一流式 Function-Calling 科研智能体。"""
 
-对外暴露 run_agent_task（循环）与 ToolExecutor（工具实现）。
-"""
+from paper_agent.agent.stream_agent import AgentTurnContext, stream_agent_turn
 
-from paper_agent.agent.executor import ToolExecutor
-from paper_agent.agent.loop import AgentRunResult, AgentStep, run_agent_task
-
-__all__ = ["ToolExecutor", "run_agent_task", "AgentRunResult", "AgentStep"]
+__all__ = ["AgentTurnContext", "stream_agent_turn"]

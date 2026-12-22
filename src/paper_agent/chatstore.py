@@ -149,8 +149,11 @@ class ChatStore:
                                         (json.dumps(details["paper_ids"]), sid))
             if not updated.rowcount:
                 raise KeyError(sid)
+            user_details = {k: details[k] for k in ("paper_ids", "action") if k in details}
+            if details.get("selected_quote"):
+                user_details["selected_quote"] = details["selected_quote"]
             self.append_message(sid, role="user", content=question, commit=False,
-                                details={k: details[k] for k in ("paper_ids", "action")})
+                                details=user_details)
             return self.append_message(sid, role="assistant", details=details, commit=False, **answer)
 
     def complete_comparison(self, sid: str, question_id: int, reply_id: int, text: str,

@@ -1,4 +1,4 @@
-"""下载失败策略：冷却退避与「需手动补充」判定（纯函数，三端共用）。
+"""下载失败策略：冷却退避、「需手动补充」判定与批量选篇（纯函数，三端共用）。
 
 判定输入只有账本里的失败账（error_code / download_attempts / last_download_at，
 见 Library.record_download_attempt），不依赖任务历史——CLI、Web 批量下载与
@@ -24,6 +24,25 @@ COOLDOWN_CAP = timedelta(days=7)
 PERMANENT_RETRY_AFTER = timedelta(days=7)
 MANUAL_THRESHOLD_PERMANENT = 2  # 来源拒绝类：第 2 次失败即判定重试无意义
 MANUAL_THRESHOLD_ANY = 4        # 任意原因：自动重试穷尽的兜底阈值
+
+
+def has_fulltext_clue(rec: PaperRecord) -> bool:
+    """自动下载有无可下手之处：带全文链接，或来源/DOI 支持补查开放副本。"""
+    return bool(rec.paper.pdf_urls) or rec.paper.source in {"openalex", "arxiv"} or bool(rec.paper.doi)
+
+
+def batch_targets(discovered: list[PaperRecord], failed: list[PaperRecord]) -> tuple[list[PaperRecord], int]:
+    """批量下载（`--all`）的选篇：尚未取得全文、且自动下载有下手之处的论文。
+
+    discovered 只取带全文链接的（其余仅摘要，自动跳过并计数）；download_failed
+    是未完成而不是终态，冷却到期后应被下一轮批跑重新选中——否则指数退避重试与
+    「失败 N 次后提示手动补充」都只能靠用户手动触发。是否仍在冷却由调用方按
+    cooldown_remaining 判断。返回 (待下载, 仅摘要的 discovered 数)。
+    """
+    abstract_only = sum(1 for r in discovered if not r.paper.pdf_urls)
+    targets = [r for r in discovered if r.paper.pdf_urls]
+    targets += [r for r in failed if has_fulltext_clue(r)]
+    return targets, abstract_only
 
 
 def cooldown_remaining(rec: PaperRecord, now: datetime | None = None) -> timedelta:
@@ -55,10 +74,7 @@ def needs_manual_supplement(rec: PaperRecord) -> tuple[bool, str]:
     if rec.status not in {"discovered", "download_failed"}:
         return False, ""
     if rec.status == "discovered" and not rec.download_attempts:
-        has_clue = (bool(rec.paper.pdf_urls)
-                    or rec.paper.source in {"openalex", "arxiv"}
-                    or bool(rec.paper.doi))
-        if not has_clue:
+        if not has_fulltext_clue(rec):
             return True, "无开放获取全文线索（无直链、无 DOI、来源不支持副本补查），自动下载无法获取"
         return False, ""
     code = rec.error_code or ""

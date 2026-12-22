@@ -33,6 +33,7 @@ def parse_hit(hit: dict) -> Paper:
     )
     pub_year = str(hit.get("pubYear") or "")
     authors = [a.strip() for a in (hit.get("authorString") or "").split(",") if a.strip()]
+    venue = str(hit.get("journalTitle") or hit.get("bookTitle") or "").strip()
     return Paper(
         source="europepmc",
         source_id=source_id,
@@ -45,6 +46,7 @@ def parse_hit(hit: dict) -> Paper:
         pdf_urls=pdf_urls,
         abstract_only=not pdf_urls,
         landing_page=landing,
+        venue=venue,
     )
 
 
@@ -86,10 +88,10 @@ def build_query(
 
 
 def build_params(query: str, max_results: int, *, sort: str = "relevance") -> dict:
-    """构造请求参数（纯函数，离线可测）。sort：relevance（默认）/ citations / newest。"""
-    params: dict = {"query": query, "format": "json", "pageSize": max_results,
+    """构造请求参数（纯函数，离线可测）。sort：relevance（默认）/ citations / hot / newest。"""
+    params: dict = {"query": query, "format": "json", "pageSize": min(100, max(1, int(max_results))),
                     "resultType": "core"}
-    if sort == "citations":
+    if sort in ("citations", "hot"):
         params["sort"] = "CITED desc"
     elif sort == "newest":
         params["sort"] = "P_PDATE_D desc"
@@ -107,17 +109,22 @@ def search(
     sort: str = "relevance",
     year_to: int | None = None,
     oa_only: bool = False,
+    offset: int = 0,
 ) -> list[Paper]:
+    if offset >= 100:
+        return []
     safe_query = build_query(
         query, year_from, field=field, author=author, year_to=year_to, oa_only=oa_only
     )
-    params = build_params(safe_query, max_results, sort=sort)
+    fetch_n = min(100, offset + max_results)
+    params = build_params(safe_query, fetch_n, sort=sort)
     started = time.perf_counter()
-    resp = http_get(_API, params=params, proxy=proxy, timeout=(10, 60))
+    resp = http_get(_API, params=params, proxy=proxy, timeout=(8, 22))
     _ = started
     if resp.status_code != 200:
         raise SourceUnavailable(f"Europe PMC HTTP {resp.status_code}: {resp.text[:120]}")
-    return parse_response(resp.json())
+    papers = parse_response(resp.json())
+    return papers[offset : offset + max_results] if offset > 0 else papers
 
 
 def probe(proxy: str = "") -> str:

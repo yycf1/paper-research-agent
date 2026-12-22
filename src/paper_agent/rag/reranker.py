@@ -11,7 +11,7 @@ from paper_agent.observability import observed_call
 
 
 def rerank(query: str, hits: list[Hit], config: dict, *, k: int) -> list[Hit]:
-    ep = resolve_endpoint(config)
+    ep = resolve_endpoint(config, kind="reranker")
     if not ep.api_key:
         raise RuntimeError("未配置 Reranker API Key")
     def request():

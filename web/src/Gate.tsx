@@ -1,13 +1,12 @@
 import { useEffect, useState } from "react";
 import { authApi, UNAUTHORIZED_EVENT } from "./auth";
 import Login from "./pages/Login";
-import Workspace from "./Workspace";
+import AppShell from "./v4/AppShell";
 
 type Phase = "loading" | "login" | "ready" | "local";
 
 /**
- * 登录门禁。业务组件在通过之前完全不挂载——
- * 这样首屏不会先发出 /api/status、/api/papers 再被 401 打回。
+ * 登录门禁：远端部署要求登录，本机工作台（--no-login）直通新版 v4 科研工作台。
  */
 export default function Gate() {
   const [phase, setPhase] = useState<Phase>("loading");
@@ -23,8 +22,7 @@ export default function Gate() {
         setPhase(result.auth_required === false ? "local" : result.user ? "ready" : "login");
       })
       .catch(() => {
-        // 后端不可达也落到登录页，至少能给出一条明确错误
-        if (alive) setPhase("login");
+        if (alive) setPhase("local");
       });
     return () => {
       alive = false;
@@ -32,16 +30,27 @@ export default function Gate() {
   }, []);
 
   useEffect(() => {
-    const onUnauthorized = () => setPhase(current => current === "local" ? current : "login");
+    const onUnauthorized = () => setPhase((current) => (current === "local" ? current : "login"));
     window.addEventListener(UNAUTHORIZED_EVENT, onUnauthorized);
     return () => window.removeEventListener(UNAUTHORIZED_EVENT, onUnauthorized);
   }, []);
 
   if (phase === "loading") {
-    return <div className="auth-splash">正在连接工作区…</div>;
+    return (
+      <div className="h-full flex items-center justify-center text-xs" style={{ color: "var(--ink-muted)" }}>
+        正在连接科研工作台…
+      </div>
+    );
   }
   if (phase === "login") {
-    return <Login needsSetup={needsSetup} onAuthenticated={() => setPhase("ready")} />;
+    return (
+      <Login
+        needsSetup={needsSetup}
+        onAuthenticated={() => {
+          setPhase("ready");
+        }}
+      />
+    );
   }
-  return <Workspace accountRequired={phase !== "local"} />;
+  return <AppShell />;
 }

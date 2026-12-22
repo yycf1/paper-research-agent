@@ -3,7 +3,6 @@
 from paper_agent.models import Paper
 from paper_agent.sources import SourceUnavailable
 from paper_agent.tools import (
-    TOOL_REGISTRY,
     ToolResult,
     run_tool,
     search_source_tool,
@@ -72,16 +71,6 @@ def test_validate_papers() -> None:
     assert any("标题为空" in i for i in issues)
     assert any("年份越界" in i for i in issues)
     assert any("source_id 非法" in i for i in issues)
-
-
-def test_tool_registry_mcp_shape() -> None:
-    """注册表按 MCP 规范：description + inputSchema，required 字段必须在 properties 中。"""
-    for name, spec in TOOL_REGISTRY.items():
-        assert spec.get("description"), f"{name} 缺 description"
-        schema = spec["inputSchema"]
-        assert schema["type"] == "object"
-        for req in schema.get("required", []):
-            assert req in schema.get("properties", {}), f"{name}: required {req} 不在 properties"
 
 
 def test_tool_result_ok_property() -> None:

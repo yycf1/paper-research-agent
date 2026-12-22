@@ -3,16 +3,20 @@
 from __future__ import annotations
 
 import shutil
+import time
 import uuid
 from pathlib import Path
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse
+from pydantic import BaseModel, Field
 
 from paper_agent import paths
 from paper_agent.download import safe_dirname
-from paper_agent.server import deps
+from paper_agent.parsing import locate_quote_in_pdf
+from paper_agent.server import deps, jobs
+from paper_agent.services.fast_ingest import ensure_layout_json, fast_prepare_paper, fast_toc_layout
 from paper_agent.services.library_ops import UnsupportedFormat
 from paper_agent.services.versions import file_digest
 
@@ -37,26 +41,19 @@ def _original_path(sid: str, lib) -> Path:
 FileVersion = Annotated[str | None, Query(pattern=r"^[a-f0-9]{64}$")]
 
 
-@router.get("/papers/{sid}/file-status")
-def api_file_status(sid: str, version: FileVersion = None, lib=Depends(deps.open_lib)) -> dict:
-    try:
-        path = _original_path(sid, lib)
-    except HTTPException as exc:
-        if exc.status_code == 404:
-            return {"available": False, "file_type": None, "matches_version": False}
-        raise
-    return {"available": True, "file_type": path.suffix.lower()[1:],
-            "matches_version": version is not None and file_digest(path) == version}
-
-
 @router.get("/papers/{sid}/file")
 def api_original_file(sid: str, version: FileVersion = None, lib=Depends(deps.open_lib)):
     path = _original_path(sid, lib)
     if version is not None and file_digest(path) != version:
         raise HTTPException(409, "原文件版本已变化，引用页码已失效")
     pdf = path.suffix.lower() == ".pdf"
-    return FileResponse(path, media_type="application/pdf" if pdf else "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-                        filename=path.name, content_disposition_type="inline" if pdf else "attachment")
+    return FileResponse(
+        path,
+        media_type="application/pdf" if pdf else "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        filename=path.name,
+        content_disposition_type="inline" if pdf else "attachment",
+        headers={"Cache-Control": "private, max-age=3600"},
+    )
 
 
 @router.post("/papers/{sid}/fulltext")
@@ -77,17 +74,168 @@ def api_paper_asset(sid: str, name: str, lib=Depends(deps.open_lib)):
     return FileResponse(target, media_type="image/png", headers={"Cache-Control": "public, max-age=86400"})
 
 
+class LocateQuoteRequest(BaseModel):
+    quote: str = Field(min_length=2, max_length=2000)
+    page: int | None = Field(None, ge=1)
+
+
+@router.get("/papers/{sid}/layout")
+def api_paper_layout(sid: str, fast: bool = Query(False), lib=Depends(deps.open_lib)) -> dict:
+    """获取论文版面坐标索引（章节目录 toc、表格列表与块级归一化 bbox）；fast=true 时毫秒级仅返书签目录不阻塞首屏。"""
+    sid = deps.resolve_sid(sid, lib)
+    cfg = deps.load_config()
+    layout = fast_toc_layout(sid, cfg, lib) if fast else ensure_layout_json(sid, cfg, lib)
+    if layout is None:
+        return {"total_pages": 1, "pages": [], "toc": [], "tables": [], "blocks": []}
+    return layout
+
+
+@router.post("/papers/{sid}/locate")
+def api_locate_quote(sid: str, req: LocateQuoteRequest, lib=Depends(deps.open_lib)) -> dict:
+    """将引文或摘录精确定位到原版 PDF 的页码与归一化矩形框列表（bbox）。"""
+    sid = deps.resolve_sid(sid, lib)
+    rec = lib.get(sid)
+    if rec and rec.pdf_path and Path(rec.pdf_path).is_file() and Path(rec.pdf_path).suffix.lower() == ".pdf":
+        hit = locate_quote_in_pdf(Path(rec.pdf_path), req.quote, page=req.page)
+        if hit:
+            return {"found": True, **hit}
+    return {"found": False, "page": req.page or 1, "rects": []}
+
+
+@router.post("/papers/{sid}/fast-index", status_code=202)
+def api_fast_index_paper(sid: str, lib=Depends(deps.open_lib)) -> dict:
+    """3 秒级快速解析与自动索引任务（下载→版面/表格/bbox→向量索引）。"""
+    sid = deps.resolve_sid(sid, lib)
+    cfg = deps.load_config()
+    return _submit_fast_prepare([sid], cfg).to_dict()
+
+
+def _submit_fast_prepare(sids: list[str], cfg: dict, *, project_id: str | None = None) -> jobs.Job:
+    unique = list(dict.fromkeys(sids))
+    titles: dict[str, str] = {}
+    pre_lib = paths.library(cfg)
+    try:
+        for pid in unique:
+            rec = pre_lib.get(pid)
+            titles[pid] = rec.paper.title if rec is not None else pid
+    finally:
+        pre_lib.close()
+
+    def _run(result: dict) -> dict:
+        wlib = paths.library(cfg)
+        try:
+            items = result.get("items") or []
+            succeeded = 0
+            failed = 0
+            cancelled_count = 0
+            completed = 0
+            for idx, paper_id in enumerate(unique):
+                if result.get("cancel_requested"):
+                    for rest in items[idx:]:
+                        if rest.get("status") == "pending":
+                            rest["status"] = "cancelled"
+                            rest["detail"] = "已停止"
+                            cancelled_count += 1
+                    result["cancelled"] = cancelled_count
+                    result["current_source_id"] = None
+                    result["updated_at"] = time.time()
+                    break
+
+                item = items[idx] if idx < len(items) else {"source_id": paper_id, "title": titles.get(paper_id, paper_id)}
+                item["status"] = "running"
+                item["detail"] = "正在准备…"
+                result["current_source_id"] = paper_id
+                result["updated_at"] = time.time()
+
+                def _on_progress(_step: str, msg: str, it=item) -> None:
+                    it["detail"] = msg
+                    result["updated_at"] = time.time()
+
+                try:
+                    out = fast_prepare_paper(
+                        paper_id,
+                        cfg,
+                        wlib,
+                        progress=_on_progress,
+                    )
+                    state = out.get("state") or "abstract_only"
+                    item["state"] = state
+                    item["elapsed_ms"] = out.get("elapsed_ms")
+                    if state == "ready":
+                        item["status"] = "done"
+                        item["pdf_downloaded"] = True
+                        item["detail"] = out.get("index_note") or "已获取 PDF 并就绪"
+                        succeeded += 1
+                    else:
+                        item["status"] = "failed"
+                        item["pdf_downloaded"] = False
+                        item["detail"] = out.get("download_note") or "未能自动获取 PDF，请通过原文链接手动下载后补传"
+                        failed += 1
+                except Exception as exc:
+                    item["status"] = "failed"
+                    item["pdf_downloaded"] = False
+                    item["detail"] = str(exc)[:200]
+                    failed += 1
+                completed += 1
+                result["completed"] = completed
+                result["succeeded"] = succeeded
+                result["failed"] = failed
+                result["updated_at"] = time.time()
+
+            result["current_source_id"] = None
+            result["succeeded"] = succeeded
+            result["failed"] = failed
+            result["cancelled"] = cancelled_count
+            result["updated_at"] = time.time()
+            return result
+        finally:
+            wlib.close()
+
+    return jobs.registry_for(cfg).submit(
+        "fast_index",
+        _run,
+        result={
+            "project_id": project_id,
+            "source_ids": unique,
+            "total": len(unique),
+            "completed": 0,
+            "succeeded": 0,
+            "failed": 0,
+            "cancelled": 0,
+            "cancel_requested": False,
+            "current_source_id": None,
+            "updated_at": time.time(),
+            "items": [
+                {"source_id": pid, "title": titles.get(pid, pid), "status": "pending", "detail": "等待处理"}
+                for pid in unique
+            ],
+        },
+    )
+
+
 @router.post("/papers/upload", status_code=201)
 def api_upload_paper(
     file: UploadFile = File(...),
+    project_id: str | None = Form(None),
+    auto_index: bool = Form(True),
     lib=Depends(deps.open_lib),
 ) -> dict:
-    """上传本地 PDF/DOCX：内容哈希幂等，状态直达 downloaded（可再一键处理）。
+    """上传本地 PDF/DOCX：内容哈希幂等，可选直接加入指定课题并后台 3 秒级自动建索引。"""
+    res = _receive_upload(file, lib)
+    sid = res["paper"]["source_id"]
+    cfg = deps.load_config()
+    if project_id:
+        from paper_agent.projects import ProjectStore
 
-    每次上传落在自己的临时子目录（防同名并发互覆、失败清理不伤他文件），
-    导入完成即清理——import_local_file 已把内容复制进 papers/{sid}/。
-    """
-    return _receive_upload(file, lib)
+        pstore = ProjectStore(paths.data_dir(cfg) / "library.db")
+        try:
+            if pstore.get_project(project_id):
+                pstore.add_papers(project_id, [sid])
+        finally:
+            pstore.close()
+    if auto_index and res["paper"].get("has_local_file"):
+        res["index_job"] = _submit_fast_prepare([sid], cfg, project_id=project_id).to_dict()
+    return res
 
 
 def _receive_upload(file: UploadFile, lib, *, target_sid: str | None = None, replace_existing: bool = False) -> dict:

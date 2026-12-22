@@ -27,7 +27,7 @@ def embed(
     if not texts:
         return []
     cfg = cfg or task_config() or load_config()
-    ep = resolve_endpoint(cfg["embedding"])
+    ep = resolve_endpoint(cfg["embedding"], kind="embedding")
     if not ep.api_key:
         raise RuntimeError("未配置 Embedding API Key：请复制 .env.example 为 .env 并填入 Key")
     client = OpenAI(base_url=ep.base_url, api_key=ep.api_key, timeout=120, max_retries=0)

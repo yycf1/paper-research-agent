@@ -15,6 +15,8 @@ OVERLAP_TOKENS = 100
 
 _SECTION_RE = re.compile(r"^##\s+(.+?)\s*$")
 _PAGE_RE = re.compile(r"^<!--\s*p\.(\d+)\s*-->")
+_TABLE_START_RE = re.compile(r"^<!--\s*table:([^\s]+)\s*-->")
+_TABLE_END_RE = re.compile(r"^<!--\s*/table\s*-->")
 _COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
 # 插图/公式的 Markdown 引用：链接和「第 N 页插图」这种说明对检索是噪声，
 # 索引前剔除（图注本身是正文，会保留）。
@@ -38,16 +40,22 @@ class Chunk:
     text: str
     index: int
     page: int = 0  # 0 表示页码未知（如摘要块）
+    kind: str = "text"  # "text" | "table" | "abstract"
+    bbox: str = ""  # 可选归一化 bbox JSON "[x0,y0,x1,y1]"
 
     @property
     def metadata(self) -> dict:
-        return {
+        meta = {
             "paper_id": self.paper_id,
             "title": self.title,
             "section": self.section,
             "page": self.page,
             "chunk_index": self.index,
+            "kind": self.kind,
         }
+        if self.bbox:
+            meta["bbox"] = self.bbox
+        return meta
 
 
 def estimate_tokens(text: str) -> int:
@@ -74,14 +82,56 @@ def split_markdown(
     target_tokens: int = TARGET_TOKENS,
     max_tokens: int = MAX_TOKENS,
     overlap_tokens: int = OVERLAP_TOKENS,
+    layout: dict | None = None,
 ) -> list[Chunk]:
-    """分节 Markdown → 知识块列表。章节名/页码随解析文本走，块文本带章节头。
+    """分节 Markdown → 知识块列表。完整表格单独保留原子块，可选附带 layout bbox。"""
+    import json
 
-    token 预算包含章节头（块文本整体入库，上限约束的是最终文本）。
-    """
+    table_bboxes: dict[str, str] = {}
+    page_blocks: dict[int, list[dict]] = {}
+    if isinstance(layout, dict):
+        for b in layout.get("blocks") or []:
+            p = int(b.get("page") or 0)
+            page_blocks.setdefault(p, []).append(b)
+            if b.get("kind") == "table" and b.get("id") and b.get("bbox"):
+                table_bboxes[str(b["id"])] = json.dumps(b["bbox"])
+
+    def _find_bbox(page_no: int, text_piece: str) -> str:
+        blocks = page_blocks.get(page_no)
+        if not blocks:
+            return ""
+        probe = re.sub(r"\s+", " ", text_piece).strip()[:60].lower()
+        if len(probe) < 8:
+            return ""
+        for b in blocks:
+            bt = re.sub(r"\s+", " ", str(b.get("text") or "")).strip().lower()
+            if probe[:28] in bt or (len(bt) >= 16 and bt[:28] in probe):
+                if b.get("bbox"):
+                    return json.dumps(b["bbox"])
+        return ""
+
     chunks: list[Chunk] = []
-    for name, page, body in _parse_sections(markdown):
+    for name, page, kind, tid, body in _parse_segments(markdown):
         header = f"《{title}》 {name}\n\n"
+        if kind == "table":
+            # 完整表格保持原子块（允许最高 2.5 倍 max_tokens，超长时按行拆并保留表头）
+            table_budget = max(max_tokens * 2, 1600) - estimate_tokens(header)
+            pieces = _split_markdown_table(body, max(200, table_budget))
+            tbbox = table_bboxes.get(tid, "") if tid else _find_bbox(page, body)
+            for piece in pieces:
+                chunks.append(
+                    Chunk(
+                        paper_id=paper_id,
+                        title=title,
+                        section=name,
+                        text=header + piece,
+                        index=len(chunks),
+                        page=page,
+                        kind="table",
+                        bbox=tbbox,
+                    )
+                )
+            continue
         budget = max(32, max_tokens - estimate_tokens(header))
         pieces = _pack_section(body, target_tokens, budget, overlap_tokens)
         for piece in pieces:
@@ -93,6 +143,8 @@ def split_markdown(
                     text=header + piece,
                     index=len(chunks),
                     page=page,
+                    kind="text",
+                    bbox=_find_bbox(page, piece),
                 )
             )
     return chunks
@@ -107,29 +159,93 @@ def _clean_section_name(raw: str) -> str:
     return raw[:48].strip()
 
 
-def _parse_sections(markdown: str) -> list[tuple[str, int, str]]:
-    """切成 (章节名, 起始页, 正文) 列表；首个 `##` 之前的内容归入「开篇」。"""
-    sections: list[tuple[str, int, str]] = []
+def _split_markdown_table(table_md: str, max_tokens: int) -> list[str]:
+    """超长表格按行切分，每片自动保留表头与分隔行，保证语义完整。"""
+    if estimate_tokens(table_md) <= max_tokens:
+        return [table_md]
+    lines = [ln for ln in table_md.splitlines() if ln.strip()]
+    if len(lines) <= 3:
+        return [table_md]
+    head = lines[:2]
+    head_tokens = estimate_tokens("\n".join(head))
+    pieces: list[str] = []
+    cur: list[str] = list(head)
+    cur_tokens = head_tokens
+    for row in lines[2:]:
+        rt = estimate_tokens(row)
+        if len(cur) > 2 and cur_tokens + rt > max_tokens:
+            pieces.append("\n".join(cur))
+            cur = [*head, row]
+            cur_tokens = head_tokens + rt
+        else:
+            cur.append(row)
+            cur_tokens += rt
+    if len(cur) > 2:
+        pieces.append("\n".join(cur))
+    return pieces or [table_md]
+
+
+def _parse_segments(markdown: str) -> list[tuple[str, int, str, str, str]]:
+    """切成 (章节名, 起始页, kind, table_id, 正文) 列表；保留完整表格边界。"""
+    segments: list[tuple[str, int, str, str, str]] = []
     name, page, buf = "开篇", 0, []
+    in_table = False
+    table_id = ""
+    table_buf: list[str] = []
+
+    def _flush_text() -> None:
+        nonlocal buf
+        raw = "".join(buf)
+        if raw.strip():
+            cleaned = _IMAGE_RE.sub("", _COMMENT_RE.sub("", raw)).strip()
+            if cleaned:
+                segments.append((name, page, "text", "", cleaned))
+        buf = []
+
+    def _flush_table() -> None:
+        nonlocal table_buf, in_table, table_id
+        raw = "".join(table_buf).strip()
+        if raw:
+            segments.append((name, page, "table", table_id, raw))
+        table_buf = []
+        in_table = False
+        table_id = ""
+
     for line in markdown.splitlines():
+        if in_table:
+            if _TABLE_END_RE.match(line):
+                _flush_table()
+            else:
+                table_buf.append(line + "\n")
+            continue
+        tm = _TABLE_START_RE.match(line)
+        if tm:
+            _flush_text()
+            in_table = True
+            table_id = tm.group(1)
+            table_buf = []
+            continue
         m = _PAGE_RE.match(line)
         if m:
-            # 每页独立分块，避免将整节末页误记为所有块的来源页。
-            if "".join(buf).strip():
-                sections.append((name, page, "".join(buf)))
-                buf = []
+            _flush_text()
             page = int(m.group(1))
             continue
         h = _SECTION_RE.match(line)
         if h:
-            if "".join(buf).strip():
-                sections.append((name, page, "".join(buf)))
-            name, buf = _clean_section_name(h.group(1)), []
+            _flush_text()
+            name = _clean_section_name(h.group(1))
             continue
         buf.append(line + "\n")
-    if "".join(buf).strip():
-        sections.append((name, page, "".join(buf)))
-    return [(n, p, _IMAGE_RE.sub("", _COMMENT_RE.sub("", b)).strip()) for n, p, b in sections if b.strip()]
+
+    if in_table:
+        _flush_table()
+    _flush_text()
+    return segments
+
+
+def _parse_sections(markdown: str) -> list[tuple[str, int, str]]:
+    """兼容旧接口：返回 (章节名, 起始页, 正文)。"""
+    return [(n, p, b) for n, p, _k, _tid, b in _parse_segments(markdown)]
 
 
 def _pack_section(

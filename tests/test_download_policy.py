@@ -1,9 +1,9 @@
-"""下载失败策略：冷却退避与「需手动补充」判定（纯函数，无 IO）。"""
+"""下载失败策略：冷却退避、「需手动补充」判定与批量选篇（纯函数，无 IO）。"""
 from datetime import UTC, datetime, timedelta
 
 from paper_agent.library import PaperRecord
 from paper_agent.models import Paper
-from paper_agent.services.download_policy import cooldown_remaining, needs_manual_supplement
+from paper_agent.services.download_policy import batch_targets, cooldown_remaining, needs_manual_supplement
 
 
 def _rec(**overrides) -> PaperRecord:
@@ -94,3 +94,14 @@ def test_needs_manual_any_reason_after_four_attempts():
 def test_needs_manual_never_for_processed_papers():
     rec = _rec(status="parsed", error_code="access_denied", download_attempts=9)
     assert needs_manual_supplement(rec) == (False, "")
+
+
+def test_batch_targets_retry_failed_papers_and_skip_abstract_only():
+    """--all 选篇：discovered 只取带链接的；download_failed 是未完成而非终态，重新选中。"""
+    new = _rec(status="discovered", download_attempts=0, last_download_at=None)
+    abstract_only = _rec(status="discovered", pdf_urls=[], download_attempts=0, last_download_at=None)
+    failed = _rec(error_code="rate_limited", download_attempts=1)
+    clueless = _rec(source="local", pdf_urls=[], doi=None)  # 无链接、来源不支持补查、无 DOI
+    targets, skipped = batch_targets([new, abstract_only], [failed, clueless])
+    assert len(targets) == 2 and targets[0] is new and targets[1] is failed
+    assert skipped == 1

@@ -1,24 +1,30 @@
-import { StrictMode } from 'react'
-import { createRoot } from 'react-dom/client'
-// 拉丁字形用自带的 Inter Variable（Linear/Vercel 同款），中文落系统字体；
-// unicode-range 分包，浏览器只下载用到的子集。
-import '@fontsource-variable/inter'
-// 顺序即层叠顺序：参数 → 基础 → 应用 → 登录页。不要调换。
-import './styles/tokens.css'
-import './styles/base.css'
-import './styles/app.css'
-import './styles/auth.css'
-import './styles/research.css'
-import App from './App.tsx'
-import ErrorBoundary from './components/ErrorBoundary.tsx'
-import { initTheme } from './theme.ts'
+import { StrictMode } from "react";
+import { createRoot } from "react-dom/client";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import "@fontsource-variable/inter";
+import "./styles/v4.css";
+import "./styles/auth.css";
+import App from "./App.tsx";
+import ErrorBoundary from "./components/ErrorBoundary.tsx";
 
-initTheme() // 渲染前同步应用已保存主题，避免首帧闪烁
+const savedTheme = localStorage.getItem("pa-v4-theme");
+document.documentElement.dataset.theme = savedTheme === "dark" ? "dark" : "light";
 
-createRoot(document.getElementById('root')!).render(
+const queryClient = new QueryClient({
+  defaultOptions: {
+    queries: {
+      staleTime: 15_000,
+      retry: 1,
+    },
+  },
+});
+
+createRoot(document.getElementById("root")!).render(
   <StrictMode>
     <ErrorBoundary>
-      <App />
+      <QueryClientProvider client={queryClient}>
+        <App />
+      </QueryClientProvider>
     </ErrorBoundary>
   </StrictMode>,
-)
+);

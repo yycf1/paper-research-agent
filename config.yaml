@@ -21,17 +21,28 @@ embedding:
 # 网络：访问被屏蔽的数据源（如 arXiv）时填本地代理，例如 http://127.0.0.1:7890；留空直连
 proxy: ""
 
-# 文献数据源（M1）：源不可达时自动降级跳过，不中断流水线
+# 文献数据源：源不可达时自动降级跳过，不中断流水线
 sources:
   openalex:
     enabled: true
-    email: ""            # 选填联系邮箱；额度认证使用 .env 的 OPENALEX_API_KEY
-  europepmc:
-    enabled: true
+    email: ""            # 选填联系邮箱；额度认证可在设置页或 .env 配置 OPENALEX_API_KEY
+  semanticscholar:
+    enabled: true        # 免 Key 可用；可在设置页或 .env 配置 S2_API_KEY 提升配额
+  crossref:
+    enabled: true        # 权威 DOI 题录（含大量中英文期刊），免 Key
+    email: ""
+  dblp:
+    enabled: true        # 计算机领域会议与期刊结构化题录，免 Key
   arxiv:
     enabled: true        # 无代理且被屏蔽时，搜索自动降级并在结果中标注
+  huggingface:
+    enabled: true        # AI 前沿社区论文（含社区点赞与 arXiv PDF）
+  europepmc:
+    enabled: true        # 生物医学与生命科学全文库（含 PubMed 镜像）
+  core:
+    enabled: false       # 开放获取 PDF 文献库；建议在设置页填写免费 CORE_API_KEY 后开启
 
-# 无人值守与下载预算（M4 使用）
+# 批量检索与下载并发预算
 pipeline:
   top_n: 5
   year_from: 2020
@@ -52,7 +63,7 @@ ocr:
 agent:
   max_steps: 8            # 工具调用步数熔断（触顶后强制无工具总结）
   token_budget: 120000    # 已报告对话用量软预算；工具内部与最后总结可超出，不是费用硬上限
-  context_keep_steps: 4   # 上下文滑动窗口（M28）：最近 N 步工具结果原样保留，更早的压成摘要桩；0 = 关闭压缩
+  context_keep_steps: 4   # 上下文滑动窗口：最近 N 步工具结果原样保留，更早的压成摘要桩；0 = 关闭压缩
   add_cap: 20             # add_papers 单次入库上限（超出直接拒绝，要求分批）
   confirm_threshold: 5    # 单次入库达到该数量需人工确认（HITL 钩子）
 

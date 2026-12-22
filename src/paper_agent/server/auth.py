@@ -276,9 +276,18 @@ def _set_cookie(response: Response, token: str, request: Request) -> None:
     )
 
 
+def _workspace_id() -> str:
+    """按当前 data_dir 生成稳定工作区标识，供前端隔离本机草稿与阅读状态。"""
+    from paper_agent.server import deps
+    from paper_agent.services.versions import digest
+
+    return digest(str(paths.data_dir(deps.load_config()).resolve()))[:16]
+
+
 @router.get("/me")
-def api_me(request: Request) -> dict:
+def api_me(request: Request, response: Response) -> dict:
     """前端启动时调用：同时告诉它「要不要初始化」和「当前是谁」。"""
+    response.headers["X-Workspace-Id"] = _workspace_id()
     if not getattr(request.app.state, "auth_required", True):
         return {"auth_required": False, "user": None, "needs_setup": False}
     user = load_session(request.cookies.get(COOKIE_NAME))
@@ -287,6 +296,7 @@ def api_me(request: Request) -> dict:
 
 @router.post("/setup", status_code=201)
 def api_setup(payload: Credentials, request: Request, response: Response) -> dict:
+    response.headers["X-Workspace-Id"] = _workspace_id()
     if not needs_setup():
         raise HTTPException(status_code=409, detail="已完成初始化，请直接登录")
     username = payload.username.strip()
@@ -304,6 +314,7 @@ def api_setup(payload: Credentials, request: Request, response: Response) -> dic
 
 @router.post("/login")
 def api_login(payload: Credentials, request: Request, response: Response) -> dict:
+    response.headers["X-Workspace-Id"] = _workspace_id()
     locked, wait = is_locked(request)
     if locked:
         raise HTTPException(status_code=429, detail=f"尝试过于频繁，请 {wait} 秒后再试")

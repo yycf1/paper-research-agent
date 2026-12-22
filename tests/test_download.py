@@ -194,3 +194,70 @@ def test_html_chain_has_request_limit(monkeypatch, tmp_path):
     with pytest.raises(DownloadError, match="12 次请求上限"):
         download_pdf(_paper("https://example.org/start"), tmp_path)
     assert len(calls) == 12
+
+
+def _no_refresh(monkeypatch):
+    monkeypatch.setattr(dl, "_refresh_candidates", lambda paper, proxy: [], raising=False)
+
+
+def test_cloudflare_challenge_counted_as_rate_limit(monkeypatch, tmp_path):
+    """403 + Cf-Mitigated: challenge 是间歇性人机验证，不是永久拒绝。
+
+    M33 实测：同一批、同一形态的 Europe PMC 地址 46 篇成功 / 25 篇被拦。按限流
+    记账走退避重试；不尝试通过验证，同一地址也不重试。
+    """
+    calls = []
+
+    def get(url, **kwargs):
+        calls.append(url)
+        response = _FakeResp(status=403)
+        response.headers["Cf-Mitigated"] = "challenge"
+        return response
+
+    monkeypatch.setattr(dl.requests, "get", get)
+    _no_refresh(monkeypatch)
+    with pytest.raises(DownloadError) as ei:
+        download_pdf(_paper("https://europepmc.example/articles/PMC1?pdf=render"), tmp_path)
+    assert ei.value.code == "rate_limited"
+    assert "访问验证拦截" in str(ei.value)
+    assert calls == ["https://europepmc.example/articles/PMC1?pdf=render"]
+
+
+def test_primary_denial_outranks_fallback_landing_html(monkeypatch, tmp_path):
+    """首选全文地址 403、兜底 DOI 落地页返回 HTML：整篇记 access_denied 而非 non_pdf。
+
+    M33 实测：25 篇 Europe PMC 失败里 19 篇被兜底页面的 non_pdf 盖住了真正原因，
+    「来源拒绝 2 次即提示手动补充」在最常见路径上因此触发不了。
+    """
+    paper = Paper(source="openalex", source_id="openalex:W1", title="T",
+                  pdf_urls=["https://publisher.example/paper.pdf"], landing_page="https://doi.org/10.1000/x")
+
+    def get(url, **kwargs):
+        if "publisher" in url:
+            return _FakeResp(status=403)
+        return _FakeResp(content_type="text/html", body=b"<html>no meta</html>")
+
+    monkeypatch.setattr(dl.requests, "get", get)
+    _no_refresh(monkeypatch)
+    with pytest.raises(DownloadError) as ei:
+        download_pdf(paper, tmp_path)
+    assert ei.value.code == "access_denied"
+    assert "非 PDF 内容" in str(ei.value)  # 兜底候选的经过仍完整保留在错误明细里
+
+
+def test_primary_network_error_keeps_last_reason(monkeypatch, tmp_path):
+    """只有拒绝/限流类原因才以首选地址为准；网络错误不盖过后续候选的真实结果。"""
+    paper = Paper(source="openalex", source_id="openalex:W1", title="T",
+                  pdf_urls=["https://repo.example/paper.pdf"], landing_page="https://doi.org/10.1000/y")
+
+    def get(url, **kwargs):
+        if "repo.example" in url:
+            raise requests.ConnectionError("reset")
+        return _FakeResp(content_type="text/html", body=b"<html>no meta</html>")
+
+    monkeypatch.setattr(dl.requests, "get", get)
+    monkeypatch.setattr(dl.time, "sleep", lambda *a: None)
+    _no_refresh(monkeypatch)
+    with pytest.raises(DownloadError) as ei:
+        download_pdf(paper, tmp_path)
+    assert ei.value.code == "non_pdf"

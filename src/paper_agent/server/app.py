@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import mimetypes
+
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
@@ -10,6 +12,11 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from paper_agent import __version__
 from paper_agent.config import PROJECT_ROOT
 from paper_agent.server import auth
+
+# Windows 注册表常缺少 .mjs 或将 .js 误标为 text/plain，导致 PDF.js ES Module Worker 被浏览器 MIME 拦截
+mimetypes.init()
+mimetypes.add_type("application/javascript", ".mjs")
+mimetypes.add_type("application/javascript", ".js")
 
 # 测试与离线契约脚本可以关掉鉴权；默认开启，生产不可依赖环境变量误关
 _REQUIRE_AUTH = True
@@ -32,6 +39,14 @@ def create_app(*, require_auth: bool | None = None) -> FastAPI:
     @app.get("/api/health")
     def health() -> dict:
         return {"ok": True, "version": __version__}
+
+    @app.api_route(
+        "/api/{_unknown:path}",
+        methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+        include_in_schema=False,
+    )
+    def api_not_found(_unknown: str):
+        return JSONResponse({"detail": "接口不存在，若刚更新过后端代码请先重启服务"}, status_code=404)
 
     if guard_on:
         @app.middleware("http")

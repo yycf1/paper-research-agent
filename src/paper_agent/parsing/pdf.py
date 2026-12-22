@@ -412,30 +412,217 @@ def ocr_page_markdown(pdf_path: Path | str, page_no: int, settings: dict) -> str
         return None
 
 
+# ---------- 表格 Markdown 化与 bbox 坐标索引 ----------
+
+
+def _norm_bbox(bbox: tuple | list, width: float, height: float) -> list[float]:
+    if not width or not height:
+        return [0.0, 0.0, 0.0, 0.0]
+    x0, y0, x1, y1 = bbox[:4]
+    return [
+        round(max(0.0, min(1.0, x0 / width)), 4),
+        round(max(0.0, min(1.0, y0 / height)), 4),
+        round(max(0.0, min(1.0, x1 / width)), 4),
+        round(max(0.0, min(1.0, y1 / height)), 4),
+    ]
+
+
+def _clean_cell(val: object) -> str:
+    if val is None:
+        return ""
+    text = re.sub(r"\s+", " ", str(val)).strip()
+    return text.replace("|", "\\|")
+
+
+def _table_to_markdown(rows: list[list[object]]) -> str:
+    """将 PyMuPDF extract() 的二维表转为干净的 GFM Markdown 表格。"""
+    cleaned = [[_clean_cell(c) for c in row] for row in rows if row]
+    # 剔除全空行
+    cleaned = [r for r in cleaned if any(cell for cell in r)]
+    if len(cleaned) < 2:
+        return ""
+    cols = max(len(r) for r in cleaned)
+    if cols < 2:
+        return ""
+    norm = [r + [""] * (cols - len(r)) for r in cleaned]
+    header = norm[0]
+    # 若表头全空则用下一行
+    if not any(header) and len(norm) > 2:
+        header = norm[1]
+        body = norm[2:]
+    else:
+        body = norm[1:]
+    if not body:
+        return ""
+    lines = [
+        "| " + " | ".join(header) + " |",
+        "| " + " | ".join(["---"] * cols) + " |",
+    ]
+    for row in body:
+        lines.append("| " + " | ".join(row) + " |")
+    return "\n".join(lines)
+
+
+def _extract_page_tables(page: pymupdf.Page) -> list[dict]:
+    """用 PyMuPDF 内置表格检测提取页面表格，返回 bbox 与 Markdown 文本。"""
+    tables_out: list[dict] = []
+    try:
+        finder = page.find_tables()
+        found = list(getattr(finder, "tables", None) or [])
+    except Exception:
+        return []
+    for tbl in found:
+        try:
+            rect = pymupdf.Rect(tbl.bbox)
+            if rect.width < 60 or rect.height < 24:
+                continue
+            data = tbl.extract()
+            if not data or len(data) < 2:
+                continue
+            md = _table_to_markdown(data)
+            if not md:
+                continue
+            tables_out.append({
+                "type": 8,
+                "bbox": list(rect),
+                "rect": rect,
+                "markdown": md,
+                "rows": len(data),
+                "cols": max((len(r) for r in data if r), default=0),
+            })
+        except Exception:
+            continue
+    return tables_out
+
+
+def _inside_any_rect(bbox: tuple | list, rects: list[pymupdf.Rect]) -> bool:
+    if not rects:
+        return False
+    x0, y0, x1, y1 = bbox[:4]
+    cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
+    return any(r.x0 - 2 <= cx <= r.x1 + 2 and r.y0 - 2 <= cy <= r.y1 + 2 for r in rects)
+
+
+def _normalize_search_text(text: str) -> str:
+    return re.sub(r"\s+", " ", (text or "")).strip()
+
+
+def locate_quote_in_pdf(
+    pdf_path: Path | str,
+    quote: str,
+    page: int | None = None,
+) -> dict | None:
+    """在原版 PDF 上精确定位引文句子的归一化坐标框（bbox），供 PDF.js 精确高亮。"""
+    clean = _normalize_search_text(quote)
+    if not clean or len(clean) < 4:
+        return None
+    # 生成多级候选检索串（优先长片段，再退化到核心句与词组，应对跨栏/换行/连字符）
+    candidates: list[str] = []
+    # 剥离中文书名号章节头（如果来自 chunk.text）
+    stripped = re.sub(r"^《[^》]+》\s*[^\n]*\s*", "", clean).strip() or clean
+    for raw_piece in (stripped[:140], stripped[:80], stripped[:48]):
+        piece = raw_piece.strip()
+        if len(piece) >= 12 and piece not in candidates:
+            candidates.append(piece)
+    # 拆句子取前两句中的有效段
+    for sent in re.split(r"[.!?。！？]\s+", stripped):
+        s = sent.strip()
+        if len(s) >= 18:
+            for sub in (s[:90], s[:45]):
+                if sub not in candidates:
+                    candidates.append(sub)
+            if len(candidates) >= 8:
+                break
+    # 英文连续 5-6 词滑动窗口兜底
+    words = [w for w in stripped.split() if len(w) >= 2]
+    if len(words) >= 5:
+        for start in (0, len(words) // 3, len(words) // 2):
+            phrase = " ".join(words[start : start + 6])
+            if len(phrase) >= 14 and phrase not in candidates:
+                candidates.append(phrase)
+
+    try:
+        doc = pymupdf.open(pdf_path)
+    except Exception:
+        return None
+    try:
+        total = len(doc)
+        if total == 0:
+            return None
+        page_order: list[int] = []
+        if page and 1 <= page <= total:
+            page_order.append(page)
+            for delta in (-1, 1, -2, 2):
+                np = page + delta
+                if 1 <= np <= total and np not in page_order:
+                    page_order.append(np)
+        else:
+            page_order = list(range(1, min(total, MAX_PAGES) + 1))
+
+        for pno in page_order:
+            pg = doc[pno - 1]
+            pw, ph = pg.rect.width, pg.rect.height
+            if not pw or not ph:
+                continue
+            for cand in candidates:
+                try:
+                    rects = pg.search_for(cand)
+                except Exception:
+                    rects = []
+                if rects:
+                    # 合并同行近似 rect，并转为 0..1 归一化坐标
+                    norm_rects = []
+                    for r in rects[:12]:
+                        nb = _norm_bbox((r.x0, r.y0, r.x1, r.y1), pw, ph)
+                        norm_rects.append({"x0": nb[0], "y0": nb[1], "x1": nb[2], "y1": nb[3]})
+                    return {"page": pno, "rects": norm_rects, "matched": cand}
+        return None
+    finally:
+        doc.close()
+
+
 # ---------- 主流程 ----------
 
 
-def extract_markdown(
+def extract_markdown_with_layout(
     pdf_path,
     *,
     strip_references: bool = True,
     asset_dir: Path | str | None = None,
-) -> str:
-    """PDF 转分节 Markdown。
-
-    `asset_dir` 给定时，插图和公式渲染为 `images/p{n}-{k}.png` 并写入该目录；
-    未给定时退化为纯文本占位，保证不静默丢内容。
-    """
+) -> tuple[str, dict]:
+    """PDF 转分节 Markdown + 结构化版面坐标索引（表格 Markdown 化 + 章节目录 + 块级 bbox）。"""
     asset_root = Path(asset_dir) if asset_dir is not None else None
     doc = pymupdf.open(pdf_path)
     try:
         out: list[str] = []
-        refs_index: int | None = None   # 「References」在 out 里的位置，解析完再决定是否截断
+        refs_index: int | None = None
         appendix_resumed = False
         figures = 0
         formulas = 0
+        tables_count = 0
         ocr_pages = 0
         ocr_error: str | None = None
+
+        layout_pages: list[dict] = []
+        layout_blocks: list[dict] = []
+        detected_toc: list[dict] = []
+        layout_tables: list[dict] = []
+        current_section = "开篇"
+
+        # 优先读取 PDF 内嵌书签目录
+        embedded_toc: list[dict] = []
+        try:
+            for idx, item in enumerate(doc.get_toc(simple=True) or []):
+                if len(item) >= 3 and item[1] and item[2] >= 1:
+                    embedded_toc.append({
+                        "id": f"toc-{idx}",
+                        "level": int(item[0]),
+                        "title": str(item[1]).strip()[:120],
+                        "page": int(item[2]),
+                        "y0": 0.0,
+                    })
+        except Exception:
+            embedded_toc = []
 
         ocr_cfg = _ocr_settings()
         use_ocr = bool(ocr_cfg.get("enabled")) and _ocr_available(ocr_cfg)
@@ -445,28 +632,41 @@ def extract_markdown(
             if page_no > MAX_PAGES:
                 out.append(f"<!-- 第 {page_no} 页起超出解析上限，已截断 -->")
                 break
+            pw, ph = float(page.rect.width or 1.0), float(page.rect.height or 1.0)
+            layout_pages.append({"page": page_no, "width": round(pw, 2), "height": round(ph, 2)})
             out.append(f"<!-- p.{page_no} -->")
 
-            # 扫描页：没有文本层可读，交给 OCR；识别失败则记一次错误并跳过本页，
-            # 其余页照常解析——单页失败不毁整篇。
             if use_ocr and page_needs_ocr(page, ocr_min_chars):
                 markdown = ocr_page_markdown(pdf_path, page_no, ocr_cfg)
                 if markdown:
                     out.append(markdown)
+                    layout_blocks.append({
+                        "id": f"p{page_no}-ocr",
+                        "page": page_no,
+                        "section": current_section,
+                        "kind": "text",
+                        "text": markdown,
+                        "bbox": [0.05, 0.05, 0.95, 0.95],
+                    })
                     ocr_pages += 1
                     continue
-                # 识别失败不丢页：继续走常规解析，至少保住页码锚点与图上标注文字
                 ocr_error = ocr_error or "OCR 服务不可用或识别失败"
+
+            # 表格检测优先：避免表格文字被当成碎段落或被矢量图区域误吞
+            page_tables = _extract_page_tables(page)
+            table_rects = [t["rect"] for t in page_tables]
 
             raw_blocks = page.get_text("dict").get("blocks", [])
             raw_text = [
                 b for b in raw_blocks
                 if b.get("type") == 0 and b.get("lines") and _block_text(b)
+                and not _inside_any_rect(b["bbox"], table_rects)
             ]
 
-            # 矢量图区域里的文字是图上标注（节点名、权重数字），不是正文；
-            # 把它们从正文流里摘出来，只作为插图的 alt 文本保留（仍可被检索）。
-            regions = _figure_regions(page)
+            regions = [
+                r for r in _figure_regions(page)
+                if not any(r.intersects(tr) and (r & tr).get_area() > 0.35 * tr.get_area() for tr in table_rects)
+            ]
             captured: list[list[str]] = [[] for _ in regions]
             text_blocks = []
             for b in raw_text:
@@ -476,24 +676,21 @@ def extract_markdown(
                 else:
                     captured[idx].append(_block_text(b))
 
-            gutter = _find_gutter(text_blocks, page.rect.width)
+            gutter = _find_gutter(text_blocks, pw)
 
-            # 位图块与矢量图区域都参与同一套栏排序，不能事后按 y 重排。
             image_blocks = [
                 b for b in raw_blocks
                 if b.get("type") == 1
                 and (b["bbox"][2] - b["bbox"][0]) >= MIN_FIGURE_PT
                 and (b["bbox"][3] - b["bbox"][1]) >= MIN_FIGURE_PT
+                and not _inside_any_rect(b["bbox"], table_rects)
             ]
             pseudo_regions = [
                 {"type": 9, "bbox": list(r), "region": r, "note": " ".join(cap)}
                 for r, cap in zip(regions, captured)
             ]
-            ordered = _order_blocks([*text_blocks, *image_blocks, *pseudo_regions], gutter)
+            ordered = _order_blocks([*text_blocks, *image_blocks, *pseudo_regions, *page_tables], gutter)
 
-            # PyMuPDF 会把一个公式拆成多个块（上下标各自成块，高 8–24pt）。
-            # 直接逐块渲染会得到一堆碎片图，所以先把「同栏、纵向相邻、左边界接近」
-            # 的连续数学块并成一个区域，再整体出图。
             seq: list[tuple[str, object]] = []
             run: dict | None = None
 
@@ -505,11 +702,16 @@ def extract_markdown(
                     run = None
 
             for block in ordered:
-                if block.get("type") == 9:
+                btype = block.get("type")
+                if btype == 8:
+                    flush_run()
+                    seq.append(("table", block))
+                    continue
+                if btype == 9:
                     flush_run()
                     seq.append(("figure", block))
                     continue
-                if block.get("type") == 1:
+                if btype == 1:
                     flush_run()
                     seq.append(("image", block))
                     continue
@@ -527,8 +729,41 @@ def extract_markdown(
             flush_run()
 
             fig_no = 0
+            block_seq = 0
             pending_inline: list[str] = []
             for kind, payload in seq:
+                if kind == "table":
+                    tables_count += 1
+                    block_seq += 1
+                    nb = _norm_bbox(payload["bbox"], pw, ph)
+                    tid = f"p{page_no}-t{tables_count}"
+                    md_table = payload["markdown"]
+                    out.append("")
+                    out.append(f"<!-- table:{tid} -->")
+                    out.append(md_table)
+                    out.append("<!-- /table -->")
+                    out.append("")
+                    tbl_entry = {
+                        "id": tid,
+                        "page": page_no,
+                        "section": current_section,
+                        "kind": "table",
+                        "text": md_table,
+                        "rows": payload["rows"],
+                        "cols": payload["cols"],
+                        "bbox": nb,
+                    }
+                    layout_blocks.append(tbl_entry)
+                    layout_tables.append({
+                        "id": tid,
+                        "page": page_no,
+                        "section": current_section,
+                        "rows": payload["rows"],
+                        "cols": payload["cols"],
+                        "bbox": nb,
+                    })
+                    continue
+
                 if kind in ("figure", "image"):
                     fig_no += 1
                     figures += 1
@@ -547,7 +782,6 @@ def extract_markdown(
                     fig_no += 1
                     formulas += 1
                     name = f"p{page_no}-eq{fig_no}.png"
-                    # alt 里带上提取到的符号文本：渲染时供人看，索引时仍可被检索到
                     snippet = re.sub(r"\s+", " ", payload["text"])[:120].replace("]", " ")
                     if asset_root and _render_clip(page, payload["rect"], asset_root / name):
                         out.append(f"![公式 {snippet}](images/{name})")
@@ -558,8 +792,6 @@ def extract_markdown(
                     continue
 
                 if kind == "inline":
-                    # 行内公式（上下标被拆成独立块）接回上一段末尾，
-                    # 保住正文语流——抽出来单独成段会让句子断成两截，RAG 分块质量更差。
                     snippet = re.sub(r"\s+", " ", payload["text"]).strip()
                     if snippet:
                         if out and out[-1].strip() and not out[-1].startswith(("## ", "<!--", "![")):
@@ -568,6 +800,7 @@ def extract_markdown(
                             pending_inline.append(snippet)
                     continue
 
+                nb = _norm_bbox(payload["bbox"], pw, ph)
                 for segment in _block_segments(payload):
                     stripped = segment.strip()
                     if not stripped:
@@ -576,36 +809,55 @@ def extract_markdown(
                         stripped = " ".join(pending_inline) + " " + stripped
                         segment = stripped
                         pending_inline.clear()
-                        # 段首接了公式碎片，不再判标题——否则 "(2)" 之类会被当成章节名
                         continue_to_body = True
                     else:
                         continue_to_body = False
                     if strip_references and is_references_start(stripped):
-                        # 先只记位置，解析完再判断这一段到底是不是文献列表。
-                        # 综述的表格里也会出现 "References"，就地剥离会把后面几十页正文吞掉。
                         if refs_index is None:
                             refs_index = len(out)
-                            out.append(f"## {stripped.strip(' ..:：')}")
+                            current_section = stripped.strip(" ..:：")
+                            out.append(f"## {current_section}")
                         continue
+                    block_seq += 1
                     if is_heading(stripped) and not continue_to_body:
+                        current_section = re.sub(r"\s+", " ", stripped).strip()[:80]
                         out.append("")
                         out.append(f"## {stripped}")
                         out.append("")
+                        detected_toc.append({
+                            "id": f"sec-{len(detected_toc)}",
+                            "level": 2 if "." in current_section.split(" ", 1)[0] else 1,
+                            "title": current_section,
+                            "page": page_no,
+                            "y0": nb[1],
+                        })
+                        layout_blocks.append({
+                            "id": f"p{page_no}-b{block_seq}",
+                            "page": page_no,
+                            "section": current_section,
+                            "kind": "heading",
+                            "text": current_section,
+                            "bbox": nb,
+                        })
                     else:
                         out.append(segment)
-                        out.append("")  # 段间空行 → Markdown 段落
+                        out.append("")
+                        layout_blocks.append({
+                            "id": f"p{page_no}-b{block_seq}",
+                            "page": page_no,
+                            "section": current_section,
+                            "kind": "text",
+                            "text": segment,
+                            "bbox": nb,
+                        })
 
             out.append("")
 
-        # 参考文献截断：全局判断而不是就地剥离。
-        # 真文献条目平均 110+ 字符、年份/DOI 占比高；综述的对比表格每行只有 70 来字符。
-        # 中间若夹着附录标题，只剥它之前的部分，附录及之后的内容原样保留。
         if strip_references and refs_index is not None:
             tail_lines = out[refs_index + 1:]
             appendix_at = next(
                 (
                     idx for idx, line in enumerate(tail_lines)
-                    # 附录标题此时已经是 "## Appendix" 形式，要先剥掉 markdown 前缀再匹配
                     if _APPENDIX_RE.match(line.strip().lstrip("#").strip())
                 ),
                 None,
@@ -619,16 +871,11 @@ def extract_markdown(
             if refs_part:
                 avg_len = sum(len(t) for t in refs_part) / len(refs_part)
                 ratio = sum(1 for t in refs_part if _looks_like_citation(t)) / len(refs_part)
-                # 段数用「或」放开：整页文献常被合并成少数几个大段，
-                # 只看段数会漏判；表格行则会被 avg_len 门槛挡住。
                 enough = len(refs_part) >= 8 or sum(len(t) for t in refs_part) >= 1500
-                # 短文档（只有一两条文献）走单独判定：条目少但全都像文献也算数
                 small_but_clear = len(refs_part) <= 3 and ratio >= 0.99
                 if (enough and ratio >= 0.7 and avg_len >= 110) or small_but_clear:
                     kept = [*out[: refs_index + 1], "<!-- 参考文献已剥离 -->"]
                     if appendix_at is not None:
-                        # 附录前面的分页锚点要一起带走，否则附录会被算到上一页，
-                        # 引用溯源定位就错了
                         start = appendix_at
                         while start > 0 and (
                             not tail_lines[start - 1].strip()
@@ -648,11 +895,41 @@ def extract_markdown(
             "appendix_resumed": appendix_resumed,
             "figures": figures,
             "formulas": formulas,
+            "tables": tables_count,
             "ocr_pages": ocr_pages,
             "ocr_error": ocr_error,
         }
         out.insert(0, "<!-- parse-coverage: " + json.dumps(coverage, ensure_ascii=False) + " -->")
         text = "\n".join(out)
-        return re.sub(r"\n{3,}", "\n\n", text).strip() + "\n"
+        markdown_text = re.sub(r"\n{3,}", "\n\n", text).strip() + "\n"
+        toc = embedded_toc if len(embedded_toc) >= 3 else (detected_toc or embedded_toc)
+        layout = {
+            "total_pages": len(doc),
+            "pages": layout_pages,
+            "toc": toc,
+            "tables": layout_tables,
+            "blocks": layout_blocks,
+        }
+        return markdown_text, layout
     finally:
         doc.close()
+
+
+def extract_markdown(
+    pdf_path,
+    *,
+    strip_references: bool = True,
+    asset_dir: Path | str | None = None,
+    layout_path: Path | str | None = None,
+) -> str:
+    """PDF 转分节 Markdown；可选同时落盘 layout.json（章节目录、表格与块级 bbox）。"""
+    md, layout = extract_markdown_with_layout(
+        pdf_path,
+        strip_references=strip_references,
+        asset_dir=asset_dir,
+    )
+    if layout_path is not None:
+        lp = Path(layout_path)
+        lp.parent.mkdir(parents=True, exist_ok=True)
+        lp.write_text(json.dumps(layout, ensure_ascii=False), encoding="utf-8")
+    return md

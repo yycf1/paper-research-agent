@@ -81,41 +81,48 @@ def run_tool(
 def search_source_tool(
     source_name: str,
     *,
-    query: str,
+    query: str | list[str],
     max_results: int,
     year_from: int | None = None,
     proxy: str = "",
     email: str = "",
+    api_key: str = "",
     field: str = "all",
     author: str | None = None,
     sort: str = "relevance",
     year_to: int | None = None,
     oa_only: bool = False,
+    offset: int = 0,
 ) -> ToolResult:
     """在单个数据源上检索论文。degraded = 该源本次不可用（跳过，不阻塞其它源）。
 
-    高级检索条件（M13）经统一契约透传：field（all/title/abstract）、author、
-    sort（relevance/citations/newest）、year_to、oa_only；各源按自身能力映射，
-    不支持的条件由服务层后过滤兜底（如 arXiv 无引用数据）。
+    高级检索条件经统一契约透传：field（all/title/abstract）、author、
+    sort（relevance/citations/hot/newest）、year_to、oa_only、offset、api_key；
+    各源按自身能力映射，不支持的条件由服务层后过滤兜底。
     """
     if source_name not in source_registry.SOURCE_MODULES:
         return ToolResult(tool="search_papers", status="fatal",
                           error=f"未知数据源：{source_name}")
-    if max_results < 1 or max_results > 50:
+    if max_results < 1 or max_results > 100:
         return ToolResult(tool="search_papers", status="fatal",
-                          error=f"max_results 越界：{max_results}（1~50）")
+                          error=f"max_results 越界：{max_results}（1~100）")
 
     def _run() -> list[Paper]:
         module = source_registry.SOURCE_MODULES[source_name]
-        if source_name == "openalex":
-            return module.search(
-                query, max_results, year_from, proxy=proxy, email=email,
-                field=field, author=author, sort=sort, year_to=year_to,
-            )
-        return module.search(
-            query, max_results, year_from, proxy=proxy,
-            field=field, author=author, sort=sort, year_to=year_to, oa_only=oa_only,
-        )
+        kwargs: dict[str, Any] = {
+            "proxy": proxy,
+            "field": field,
+            "author": author,
+            "sort": sort,
+            "year_to": year_to,
+            "oa_only": oa_only,
+            "offset": max(0, int(offset)),
+        }
+        if source_name in ("openalex", "crossref"):
+            kwargs["email"] = email
+        if source_name in ("openalex", "semanticscholar", "core"):
+            kwargs["api_key"] = api_key
+        return module.search(query, max_results, year_from, **kwargs)
 
     result = run_tool("search_papers", _run)
     result.meta["source"] = source_name
@@ -154,132 +161,3 @@ def filter_valid_papers(papers: list[Paper], *, current_year: int = 2026) -> tup
         else:
             clean.append(p)
     return clean, issues
-
-
-# ---------------------------------------------------------------------------
-# 工具注册表：MCP 风格描述（二期 MCP server 直接消费）
-# ---------------------------------------------------------------------------
-
-TOOL_REGISTRY: dict[str, dict[str, Any]] = {
-    "search_papers": {
-        "description": (
-            "按主题检索学术论文（OpenAlex/Europe PMC/arXiv 多源）。只检索预览不写库；"
-            "query 请用英文学术表述。结果带序号，供 add_papers 按序号挑选入库"
-        ),
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "query": {"type": "string", "description": "检索主题词（建议英文学术表述）"},
-                "max_results": {"type": "integer", "minimum": 1, "maximum": 50,
-                                "description": "每源返回条数上限"},
-                "year_from": {"type": "integer", "description": "只保留该年份及以后"},
-                "year_to": {"type": "integer", "description": "只保留该年份及以前"},
-                "field": {"type": "string", "enum": ["all", "title", "abstract"],
-                          "description": "关键词匹配范围：全部 / 仅标题 / 仅摘要"},
-                "author": {"type": "string", "description": "按作者过滤（模糊匹配）"},
-                "sort": {"type": "string", "enum": ["relevance", "citations", "newest"],
-                         "description": "排序：相关度 / 引用数 / 最新"},
-                "oa_only": {"type": "boolean", "description": "只保留有全文可下载的结果"},
-                "sources": {"type": "string",
-                            "description": "逗号分隔的数据源（openalex,europepmc,arxiv），缺省全用"},
-            },
-            "required": ["query"],
-        },
-    },
-    "add_papers": {
-        "description": "把最近一次 search_papers 预览中的候选论文入库（写文献库账本）",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "pick": {
-                    "type": "string",
-                    "description": (
-                        "要入库的候选序号，如 \"1,3-5\"；缺省或 \"all\" 收入全部"
-                        "「库内没有」的新候选"
-                    ),
-                },
-                "tag": {"type": "string", "description": "可选：入库时归入该分组"},
-            },
-        },
-    },
-    "ask_library": {
-        "description": "就已入库论文内容问答，回答带出处引用；库外问题如实回答「未提及」",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "question": {"type": "string"},
-                "paper_id": {"type": "string", "description": "可选：只查询该论文，与 paper_ids 互斥"},
-                "paper_ids": {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": 6,
-                              "description": "可选：查询论文子集；不能超出宿主指定的任务范围"},
-            },
-            "required": ["question"],
-        },
-    },
-    "library_status": {
-        "description": "查看文献库各处理阶段的论文数量与状态",
-        "inputSchema": {"type": "object", "properties": {}},
-    },
-    "explore_directions": {
-        "description": "用户不清楚方向时，基于库内论文主题分布建议可探索的研究方向",
-        "inputSchema": {"type": "object", "properties": {}},
-    },
-    "compare_papers": {
-        "description": (
-            "跨论文对比：按主题在库内多篇论文各自检索最相关的知识块，返回分组证据"
-            "（带章节/页码）。综合对比表/差异分析前必须先用它收集证据，不要凭记忆对比"
-        ),
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "topic": {"type": "string", "description": "对比主题（用于在各论文内检索证据）"},
-                "paper_ids": {
-                    "type": "array",
-                    "items": {"type": "string"},
-                    "minItems": 1,
-                    "maxItems": 6,
-                    "description": "要对比的论文 id 列表（库内 source_id）；缺省取最近已入库的 4 篇",
-                },
-                "k_per_paper": {"type": "integer", "minimum": 1, "maximum": 5,
-                                "description": "每篇论文检索的证据块数（缺省 3）"},
-            },
-            "required": ["topic"],
-        },
-    },
-    "read_repro_plan": {
-        "description": "读取一篇论文的复现方案（repro_plan.md）与实验结构（experiment.json），供写复现代码前理解方法与步骤",
-        "inputSchema": {
-            "type": "object",
-            "properties": {"source_id": {"type": "string", "description": "库内论文 id"}},
-            "required": ["source_id"],
-        },
-    },
-    "write_code": {
-        "description": "把复现/原型代码写入该论文的隔离工作区（data/repro/<id>/workspace）。只写 .py 文件，文件名不能带路径",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "source_id": {"type": "string", "description": "库内论文 id（决定工作区）"},
-                "filename": {"type": "string", "description": "代码文件名（仅文件名，如 baseline.py）"},
-                "content": {"type": "string", "description": "完整代码内容（UTF-8 源码）"},
-            },
-            "required": ["source_id", "filename", "content"],
-        },
-    },
-    "run_code": {
-        "description": (
-            "在隔离工作区以独立进程执行已写入的 .py 文件（默认超时 60s，上限 180s），"
-            "返回退出码/stdout/stderr。执行前需用户确认；stderr 有报错时修代码重跑，"
-            "运行成功则汇报输出与指标"
-        ),
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "source_id": {"type": "string", "description": "库内论文 id（决定工作区）"},
-                "filename": {"type": "string", "description": "要执行的 .py 文件名"},
-                "timeout_sec": {"type": "integer", "minimum": 5, "maximum": 180,
-                                "description": "超时秒数（缺省 60）"},
-            },
-            "required": ["source_id", "filename"],
-        },
-    },
-}

@@ -111,6 +111,9 @@ def parse_atom(text: str) -> list[Paper]:
             None,
         )
         pdf_urls = [pdf_link] if pdf_link else [f"https://arxiv.org/pdf/{bare}"]
+        cat = entry.find("a:category", _NS)
+        cat_term = (cat.get("term") or "").strip() if cat is not None else ""
+        venue = f"arXiv · {cat_term}" if cat_term else "arXiv"
         papers.append(
             Paper(
                 source="arxiv",
@@ -121,6 +124,7 @@ def parse_atom(text: str) -> list[Paper]:
                 year=year,
                 pdf_urls=pdf_urls,
                 landing_page=abs_url or None,
+                venue=venue,
             )
         )
     return papers
@@ -167,6 +171,7 @@ def search(
     sort: str = "relevance",
     year_to: int | None = None,
     oa_only: bool = False,
+    offset: int = 0,
 ) -> list[Paper]:
     """检索 arXiv。query 传列表时会合并成一次 OR 请求。
 
@@ -180,7 +185,8 @@ def search(
     want = max_results * len(query) if isinstance(query, list) else max_results
     params = {
         "search_query": search_query,
-        "max_results": min(50, max(1, want)),
+        "start": max(0, int(offset)),
+        "max_results": min(100, max(1, want)),
         "sortBy": sort_by,
     }
     remain = _cooldown_remaining()

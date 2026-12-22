@@ -182,6 +182,20 @@ def delete_paper(source_id: str, *, cfg: dict, lib: Library) -> bool:
             except Exception as exc:
                 errors.append(f"文件清理失败：{type(exc).__name__}: {exc}")
         lib.finish_delete(source_id, "; ".join(errors))
+        # 同步清理 v4 课题关联、页边批注与阅读进度，防止删除论文后残留孤儿记录
+        try:
+            with lib.conn:
+                for tbl, col in (
+                    ("project_papers", "paper_id"),
+                    ("annotations", "paper_id"),
+                    ("reading_activity", "paper_id"),
+                ):
+                    if lib.conn.execute(
+                        "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (tbl,)
+                    ).fetchone():
+                        lib.conn.execute(f"DELETE FROM {tbl} WHERE {col}=?", (source_id,))
+        except Exception:
+            pass
         if errors:
             raise CleanupPending("已移除文献记录，部分产物待清理；可在任务记录中重试。" + "; ".join(errors))
         return True

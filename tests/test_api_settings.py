@@ -103,7 +103,11 @@ def test_settings_roundtrip_masked(monkeypatch, tmp_path):
 
     r = client.put("/api/settings", json={"base_url": "https://web.example/v1", "model": "web-model", "api_key": _WEB_KEY})
     assert r.status_code == 200
-    assert r.json() == {"ok": True, "api_key_masked": "web-****5432", "has_key": True}
+    put_body = r.json()
+    assert put_body["ok"] is True
+    assert put_body["api_key_masked"] == "web-****5432"
+    assert put_body["has_key"] is True
+    assert _WEB_KEY not in json.dumps(put_body)
 
     data = client.get("/api/settings").json()
     assert data["base_url"] == "https://web.example/v1"

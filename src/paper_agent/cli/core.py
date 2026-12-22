@@ -1,97 +1,36 @@
-"""CLI 共享壳：Typer 应用、Rich 控制台与渲染辅助。
-
-命令按领域拆在 ingest / qa / flow / admin 子模块，导入时向这里的 app 注册；
-业务编排优先下沉 services/，本层只做「解析参数 → 调服务/模块 → 渲染」。
-"""
+"""paper-agent 最小命令行入口：serve / version。"""
 
 from __future__ import annotations
 
-from pathlib import Path
-
 import typer
-from rich.console import Console
-from rich.table import Table
 
-from paper_agent import paths
-from paper_agent.library import Library, PaperRecord
+from paper_agent import __version__
 
 app = typer.Typer(
-    help="个人文献库智能体：多源检索、筛选入库、多轮问答与跨论文对比",
+    help="PaperDesk 个人文献库智能体服务入口",
     no_args_is_help=True,
 )
-console = Console()
-
-OK = "[green]✅[/green]"
-FAIL = "[red]❌[/red]"
-SKIP = "[yellow]⏭ 未检查[/yellow]"
-WARN = "[yellow]⚠[/yellow]"
 
 
-def _data_dir(cfg: dict) -> Path:
-    return paths.data_dir(cfg)
+@app.command()
+def version() -> None:
+    """显示版本号。"""
+    typer.echo(f"paper-agent {__version__}")
 
 
-def _papers_dir(cfg: dict) -> Path:
-    return paths.papers_dir(cfg)
+@app.command()
+def serve(
+    host: str = typer.Option("127.0.0.1", "--host", help="监听地址"),
+    port: int = typer.Option(8000, "--port", "-p", help="监听端口"),
+    reload: bool = typer.Option(False, "--reload", help="开发模式：代码改动自动重启"),
+    no_login: bool = typer.Option(False, "--no-login", help="本机工作区直接进入，仅支持回环地址"),
+) -> None:
+    """启动 Web 服务（REST API + PaperDesk 前端界面，默认 http://127.0.0.1:8000）。"""
+    import uvicorn
 
-
-def _parsed_dir(cfg: dict) -> Path:
-    return paths.parsed_dir(cfg)
-
-
-def _knowledge_dir(cfg: dict) -> Path:
-    return paths.knowledge_dir(cfg)
-
-
-def _library(cfg: dict) -> Library:
-    return paths.library(cfg)
-
-
-def _print_papers(records: list[PaperRecord], *, title: str) -> None:
-    table = Table(title=title, show_header=True, header_style="bold")
-    table.add_column("id", style="cyan", no_wrap=True)
-    table.add_column("源", no_wrap=True)
-    table.add_column("年份", justify="right")
-    table.add_column("引用", justify="right")
-    table.add_column("PDF", justify="center")
-    table.add_column("状态", no_wrap=True)
-    table.add_column("标题", overflow="fold", max_width=52)
-    for rec in records:
-        p = rec.paper
-        pdf_mark = "[green]✓[/green]" if p.pdf_urls else "[yellow]仅摘要[/yellow]"
-        status_mark = rec.status
-        if rec.status == "download_failed":
-            status_mark = f"[red]{rec.status}[/red]"
-        table.add_row(
-            p.source_id.split(":", 1)[1],
-            p.source,
-            str(p.year or "-"),
-            str(p.citations if p.citations is not None else "-"),
-            pdf_mark,
-            status_mark,
-            p.title,
-        )
-    console.print(table)
-
-
-def _resolve(lib: Library, ids: list[str]) -> list[PaperRecord]:
-    """把用户输入的 id 片段解析为账本记录；歧义/未找到给出提示。"""
-    records: list[PaperRecord] = []
-    for fragment in ids:
-        fragment = fragment.strip()
-        if not fragment:
-            continue
-        matches = lib.find(fragment)
-        exact = [m for m in matches if m == fragment]
-        if exact:
-            matches = exact
-        if not matches:
-            console.print(f"{WARN} 未找到「{fragment}」，跳过（用 pa status 查看 id）")
-            continue
-        if len(matches) > 1:
-            console.print(f"{WARN} 「{fragment}」匹配多条（{', '.join(matches)}），请用更完整的 id")
-            continue
-        rec = lib.get(matches[0])
-        if rec:
-            records.append(rec)
-    return records
+    if no_login and host not in {"127.0.0.1", "localhost"}:
+        raise typer.BadParameter("--no-login 仅支持 127.0.0.1 或 localhost", param_hint="--host")
+    typer.echo(f"PaperDesk Web 服务 -> http://{host}:{port}")
+    typer.echo(f"API 文档 http://{host}:{port}/docs | Ctrl+C 停止")
+    target = "paper_agent.server.app:create_local_app" if no_login else "paper_agent.server.app:app"
+    uvicorn.run(target, host=host, port=port, reload=reload, factory=no_login)

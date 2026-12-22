@@ -7,17 +7,11 @@ import pytest
 
 from paper_agent import paths
 from paper_agent.download import safe_dirname
-from paper_agent.library import Library
-from paper_agent.models import Paper
 from paper_agent.rag.qa import Retriever, answer_question
 from paper_agent.rag.splitter import split_markdown
 from paper_agent.rag.vectorstore import VectorStore
-from paper_agent.services import lifecycle as lc
-from paper_agent.services import lifecycle as lc
-from paper_agent.services import process as proc
 from paper_agent.services.versions import (
     EXPERIMENT_CONTRACT,
-    REPORT_CONTRACT,
     artifact_current,
     index_current,
     index_metadata,
@@ -105,46 +99,3 @@ def test_stale_source_and_embedding_stop_generation(tmp_path):
                       embed_fn=lambda *a: pytest.fail("不兼容索引不可调用嵌入服务"))
     with pytest.raises(RuntimeError, match="嵌入配置"):
         other.retrieve("graph")
-
-
-def test_process_replaces_old_fulltext_and_skips_only_current(tmp_path, monkeypatch):
-    cfg = {"data_dir": str(tmp_path), "embedding": {"model": "fake"}}
-    sid = "openalex:W1"
-    lib = Library(tmp_path / "library.db")
-    lib.upsert_paper(Paper(source="openalex", source_id=sid, title="T"))
-    lib.set_status(sid, "analyzed")
-    md = paths.parsed_dir(cfg) / safe_dirname(sid) / "full_text.md"
-    md.parent.mkdir(parents=True, exist_ok=True)
-    md.write_text("## Method\nnew evidence", encoding="utf-8")
-    kd = paths.knowledge_dir(cfg) / safe_dirname(sid)
-    save_artifact(kd / "experiment.json", "{}", md.read_text(encoding="utf-8"), cfg, EXPERIMENT_CONTRACT)
-    save_artifact(kd / "report.md", "# 报告\n" + "完整报告内容。" * 20, md.read_text(encoding="utf-8"), cfg, REPORT_CONTRACT)
-    store = VectorStore(paths.vector_dir(cfg))
-    _index(store, "## Method\nold evidence", cfg, sid=sid)
-    calls = []
-
-    def embed(texts, **kwargs):
-        calls.append(texts)
-        assert kwargs["cfg"] == cfg
-        return [[1.0, 0.0] for _ in texts]
-
-    monkeypatch.setattr(lc, "embed", embed)
-    monkeypatch.setattr(lc, "chat", lambda *a, **kw: pytest.fail("当前知识产物不可重做"))
-    try:
-        first = proc.process_paper(sid, cfg, lib)
-        assert first["final_status"] == "indexed" and len(calls) == 1
-        updated = store.all_hits(paper_id=sid)
-        assert len(updated) == 1 and updated[0].text.endswith("new evidence")
-        assert "old evidence" not in updated[0].text
-        second = proc.process_paper(sid, cfg, lib)
-        assert second["stages"][-1]["status"] == "skipped" and len(calls) == 1
-        md.write_text("## Method\nchanged again", encoding="utf-8")
-        monkeypatch.setattr(lc, "extract_experiment", lambda *a, **kw: {})
-        monkeypatch.setattr(lc, "generate_report", lambda *a, **kw: ("new report", {}))
-        monkeypatch.setattr(lc, "embed", lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("embedding offline")))
-        failed = proc.process_paper(sid, cfg, lib)
-        assert failed["final_status"] == "analyzed" and failed["stages"][-1]["status"] == "failed"
-        assert store.all_hits(paper_id=sid) == updated
-        assert json.loads((kd / "experiment.json.manifest.json").read_text())["contract"] == EXPERIMENT_CONTRACT
-    finally:
-        lib.close()

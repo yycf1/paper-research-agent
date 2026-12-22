@@ -19,10 +19,11 @@ def http_get(
     url: str,
     *,
     params: dict | None = None,
+    headers: dict[str, str] | None = None,
     proxy: str = "",
-    timeout: tuple[float, float] = (10, 60),
+    timeout: tuple[float, float] = (8, 25),
     retries: int = 1,
-    backoff: float = 2.0,
+    backoff: float = 1.5,
 ) -> requests.Response:
     """GET 并自动重试。backoff 为每次重试前的等待秒数。
 
@@ -30,6 +31,7 @@ def http_get(
     重试往往立刻成功，因此 connect 超时应当设短（快速失败）而不是设长（干等）。
     """
     proxies = {"http": proxy, "https": proxy} if proxy else None
+    req_headers = {"User-Agent": UA, **(headers or {})}
     last_exc: requests.RequestException | None = None
     for attempt in range(retries + 1):
         try:
@@ -38,11 +40,13 @@ def http_get(
                 params=params,
                 timeout=timeout,
                 proxies=proxies,
-                headers={"User-Agent": UA},
+                headers=req_headers,
             )
         except requests.RequestException as exc:
             last_exc = exc
             if attempt < retries:
                 time.sleep(backoff)
     # requests exceptions can contain query credentials; retain the error type only.
-    raise SourceUnavailable(f"网络请求失败（含 {retries} 次重试）：{type(last_exc).__name__}") from last_exc
+    err_name = type(last_exc).__name__
+    hint = "（如在受限网络下，可在设置中配置本地代理）" if "Timeout" in err_name or "Connection" in err_name else ""
+    raise SourceUnavailable(f"网络请求失败（{err_name}）{hint}") from last_exc

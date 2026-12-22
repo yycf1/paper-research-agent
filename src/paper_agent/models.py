@@ -17,7 +17,7 @@ _PUNCT_RE = re.compile(r"[\W_]+", re.UNICODE)
 class Paper:
     """一篇论文的跨源统一元数据。source_id 为全局唯一键（如 openalex:W2741809807）。"""
 
-    source: str  # openalex / europepmc / arxiv
+    source: str  # openalex / semanticscholar / crossref / dblp / arxiv / huggingface / europepmc / core
     source_id: str
     title: str
     authors: list[str] = field(default_factory=list)
@@ -29,6 +29,10 @@ class Paper:
     pdf_urls: list[str] = field(default_factory=list)
     landing_page: str | None = None
     abstract_only: bool = False  # True：无 OA 全文，仅摘要可入知识库
+    venue: str = ""  # 期刊或会议名
+    influential_citations: int | None = None  # 高影响力引用数（Semantic Scholar）
+    recent_citations: int | None = None  # 近两年被引次数（OpenAlex counts_by_year）
+    upvotes: int | None = None  # 社区热度点赞（HuggingFace Papers）
 
 
 def normalize_title(title: str) -> str:
@@ -36,19 +40,31 @@ def normalize_title(title: str) -> str:
     return _PUNCT_RE.sub(" ", title.lower()).strip()
 
 
+def _max_opt_int(a: int | None, b: int | None) -> int | None:
+    if a is None:
+        return b
+    if b is None:
+        return a
+    return max(a, b)
+
+
 def merge_papers(a: Paper, b: Paper) -> Paper:
-    """合并两源的同篇论文：以 a 为底，用 b 补空缺字段，pdf_urls 取并集（保持顺序）。"""
+    """合并两源的同篇论文：以 a 为底，用 b 补空缺字段，pdf_urls 取并集（保持顺序），引用/热度取较高值。"""
     urls = list(a.pdf_urls) + [u for u in b.pdf_urls if u not in a.pdf_urls]
     return Paper(
         source=a.source,
         source_id=a.source_id,
         title=a.title or b.title,
         authors=a.authors or b.authors,
-        abstract=a.abstract or b.abstract,
+        abstract=a.abstract if len(a.abstract) >= len(b.abstract) else b.abstract,
         year=a.year or b.year,
         doi=a.doi or b.doi,
-        citations=a.citations if a.citations is not None else b.citations,
+        citations=_max_opt_int(a.citations, b.citations),
         pdf_urls=urls,
         landing_page=a.landing_page or b.landing_page,
         abstract_only=not urls,
+        venue=a.venue or b.venue,
+        influential_citations=_max_opt_int(a.influential_citations, b.influential_citations),
+        recent_citations=_max_opt_int(a.recent_citations, b.recent_citations),
+        upvotes=_max_opt_int(a.upvotes, b.upvotes),
     )

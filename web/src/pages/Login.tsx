@@ -7,7 +7,7 @@ export default function Login({
   onAuthenticated,
 }: {
   needsSetup: boolean;
-  onAuthenticated: () => void;
+  onAuthenticated: (id: number, workspaceId?: string) => void;
 }) {
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
@@ -34,9 +34,10 @@ export default function Login({
     }
     setBusy(true);
     try {
-      if (needsSetup) await authApi.setup(username, password);
-      else await authApi.login(username, password);
-      onAuthenticated();
+      const { user, workspace_id } = await (needsSetup
+        ? authApi.setup(username, password)
+        : authApi.login(username, password));
+      onAuthenticated(user.id, workspace_id);
     } catch (err) {
       setError(err instanceof Error ? err.message : "请求失败，请重试");
     } finally {
@@ -48,15 +49,14 @@ export default function Login({
     <div className="auth-page">
       <div className="auth-card">
         <aside className="auth-brand">
-          <div className="auth-mark">文</div>
-          <h1>个人文献库智能体</h1>
-          <p className="auth-sub">检索 · 精读 · 可溯源问答</p>
+          <div className="auth-mark">P</div>
+          <h1>PaperBench · 个人文献库智能体</h1>
+          <p className="auth-sub">多源拓荒 · PDF 原版精读 · 流式分层问答 · 课题成稿</p>
           <ul className="auth-points">
-            <li>三源检索，按 DOI 自动去重</li>
-            <li>PDF 版面解析，保留章节与页码</li>
-            <li>每个结论都能回到原文片段</li>
+            <li>OpenAlex / arXiv / Europe PMC 并发拓荒与相关性初筛</li>
+            <li>高清 PDF 原版渲染、三色划词与页边批注卡片</li>
+            <li>统一流式 Agent，点击引用直达原版页码与坐标框高亮</li>
           </ul>
-          <a className="auth-demo-entry" href="?demo=research">体验只读示例 ↗</a>
         </aside>
 
         <form className="auth-form" onSubmit={submit}>

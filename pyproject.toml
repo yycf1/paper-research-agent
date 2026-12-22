@@ -1,12 +1,10 @@
 [project]
 name = "paper-agent"
 version = "0.1.0"
-description = "个人文献库智能体：多源检索、筛选入库、多轮问答与跨论文对比"
+description = "PaperDesk 个人文献库智能体：多源检索、PDF 精读批注、研究笔记与可溯源流式 Agent 问答"
 requires-python = ">=3.11"
 dependencies = [
-    "langgraph>=0.2",
     "typer>=0.12",
-    "rich>=13",
     "pyyaml>=6.0",
     "python-dotenv>=1.0",
     "openai>=1.40",
@@ -18,7 +16,6 @@ dependencies = [
     "fastapi>=0.115",
     "uvicorn[standard]>=0.30",
     "python-multipart>=0.0.9",
-    "mcp>=1.0",
 ]
 
 [project.scripts]

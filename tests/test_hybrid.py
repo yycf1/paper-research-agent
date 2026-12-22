@@ -3,7 +3,7 @@ from dataclasses import replace
 import httpx
 import pytest
 
-from paper_agent.rag.hybrid import bm25, fuse
+from paper_agent.rag.hybrid import BM25Index, bm25, fuse, query_term_weights
 from paper_agent.rag.qa import Retriever, answer_question, sources_from_hits
 from paper_agent.rag.reranker import rerank
 from paper_agent.rag.splitter import split_markdown, estimate_tokens
@@ -65,6 +65,25 @@ def test_low_evidence_refuses_without_generation():
     answer, used = answer_question("graph?", retriever=r, hits=hits,
         chat_fn=lambda *a, **kw: pytest.fail("低证据不应生成"))
     assert "证据相关性不足" in answer and used == []
+
+
+def test_reader_section_review_rechecks_scope_and_citations():
+    from types import SimpleNamespace
+
+    scoped = replace(hit("a", "Example body"), section="Abstract")
+    store = SimpleNamespace(all_hits=lambda **kw: [scoped, replace(scoped, mode="note", chunk_id="n")])
+    r = Retriever(store, cfg={})
+    def ask():
+        trace = {}
+        _, used = answer_question("这篇论文解决什么问题？", retriever=r, paper_ids=["p1"],
+                                  hits=[], trace=trace, reader=True, chat_fn=lambda *a, **kw: ("猜测 [9]", {}))
+        assert trace["answer_status"] == "citation_invalid"
+        assert used == [scoped]
+
+    ask()
+    store.all_hits = lambda **kw: [replace(scoped, paper_id="p2")]
+    with pytest.raises(RuntimeError, match="范围之外"):
+        ask()
 
 
 def test_sources_keep_each_chunk_page():
@@ -141,3 +160,55 @@ def test_unicode_project_chroma_uses_ascii_relative_path(monkeypatch, tmp_path):
     VectorStore(project / "data" / "db")
     assert captured == [str(Path("data") / "db")]
     assert Path(captured[0]).resolve() == project / "data" / "db"
+
+
+def test_bm25_bilingual_academic_expansion():
+    docs = [
+        hit("a", "We train the model using the Adam optimizer with a learning rate of 0.001."),
+        hit("b", "The weather today is sunny and warm."),
+    ]
+    assert bm25("训练使用什么优化器和学习率？", docs, 2, expand_bilingual=False) == []
+    ranked = bm25("训练使用什么优化器和学习率？", docs, 2, expand_bilingual=True)
+    assert [h.chunk_id for h in ranked] == ["a"]
+    weights = query_term_weights("S-MBRec 优化器", expand_bilingual=True)
+    assert weights["s-mbrec"] == 1.0
+    assert weights["optimizer"] < 1.0
+
+
+def test_bm25_cache_reuses_and_invalidates_on_write_and_delete(tmp_path):
+    store = VectorStore(tmp_path / "db")
+    store.upsert_paper_chunks(
+        "p1",
+        ["contrastive loss with infonce"],
+        [{"paper_id": "p1", "title": "Paper A", "section": "Method", "page": 1}],
+        [[1.0, 0.0]],
+    )
+    idx1 = store.bm25_index()
+    idx2 = store.bm25_index()
+    assert idx1 is idx2
+    assert [h.chunk_id for h in store.bm25_search("对比损失", k=2)] == ["p1::0"]
+
+    store.upsert_paper_chunks(
+        "p2",
+        ["adam optimizer learning rate 0.001"],
+        [{"paper_id": "p2", "title": "Paper B", "section": "Exp", "page": 2}],
+        [[0.0, 1.0]],
+    )
+    idx3 = store.bm25_index()
+    assert idx3 is not idx1
+    assert [h.chunk_id for h in store.bm25_search("优化器", k=2, paper_id="p2")] == ["p2::0"]
+    assert store.bm25_search("优化器", k=2, paper_id="p1") == []
+
+    store.remove_paper("p2")
+    idx4 = store.bm25_index()
+    assert idx4 is not idx3
+    assert store.bm25_search("优化器", k=2) == []
+
+
+def test_bm25_multi_paper_title_boost():
+    docs = [
+        Hit("p1", "AlphaNet for Vision", "Method", 1, "We evaluate with learning rate 0.001.", 0.2, chunk_id="p1::0"),
+        Hit("p2", "BetaNet for Audio", "Method", 1, "We evaluate with learning rate 0.001.", 0.2, chunk_id="p2::0"),
+    ]
+    ranked = BM25Index.build(docs).search("AlphaNet 学习率", k=2)
+    assert [h.chunk_id for h in ranked] == ["p1::0", "p2::0"]

@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import time
 
 from paper_agent import paths
@@ -16,7 +17,6 @@ from paper_agent.config import load_config
 from paper_agent.download import safe_dirname
 from paper_agent import library
 from paper_agent.llm import chat
-from paper_agent.notes import NoteStore
 from paper_agent.rag.citations import check_citations
 from paper_agent.rag.embedder import embed
 from paper_agent.rag.hybrid import bm25, fuse
@@ -32,7 +32,7 @@ MAX_HISTORY_TURNS = 3
 
 _PROMPT = """你是论文阅读助手。只依据下方片段回答问题，并遵守：
 1. 关键结论处用 [编号] 标注出处（编号对应片段序号）；
-2. 若片段不足以回答问题，回答「论文库中的内容未提及」，不要用已有一知识编造；
+2. 若片段不足以回答问题，以「现有片段不足」开头说明缺少什么，不要编造或断言全文未提及；
 3. 回答简洁，用中文。
 4. 必须核对全部片段；直接证据可能出现在后面的片段、英文表格或正文中。只要有明确证据，就提取回答并引用该片段；不要因为第一个片段没写就拒答。
 5. 片段可能来自论文原文，也可能来自我自己的阅读笔记。引用笔记时请说明这是「我的笔记里的理解」，不要当成论文的原文结论。
@@ -58,9 +58,7 @@ class Retriever:
                  trace: dict | None = None) -> list[Hit]:
         scope = query_scope(paper_id, paper_ids)
         self.notes = []
-        # 个人笔记作为第三路召回：与 dense/sparse 一起进 RRF 融合，走同一套 rerank。
-        # 笔记是用户自己的理解，和论文证据在答案里地位不同，见 build_context 的标注。
-        note_hits = self.retrieve_notes(query, scope)
+        note_hits: list[Hit] = []
         # Exclude tombstones before either retrieval branch or version validation.
         visible = library.visible_paper_ids(
             paths.data_dir(self.cfg) / "library.db",
@@ -93,12 +91,21 @@ class Retriever:
                 trace["paper_ids"] = scope["paper_ids"]
         if not query.strip() or k < 1:
             return []
+        expand_bilingual = bool(options.get("bilingual_expansion", True))
+        use_bm25_cache = bool(options.get("bm25_cache", True))
+        use_bm25_title = bool(options.get("bm25_title_boost", True))
         sparse = []
         if mode in {"bm25", "hybrid"}:
             stage_started = time.perf_counter()
-            corpus = self.store.all_hits(**scope)
-            check_hits(corpus, scope)
-            sparse = bm25(query, corpus, depth)
+            if use_bm25_cache and callable(getattr(self.store, "bm25_search", None)):
+                sparse = self.store.bm25_search(
+                    query, k=depth, expand_bilingual=expand_bilingual, use_title=use_bm25_title, **scope
+                )
+                check_hits(sparse, scope)
+            else:
+                corpus = self.store.all_hits(**scope)
+                check_hits(corpus, scope)
+                sparse = bm25(query, corpus, depth, expand_bilingual=expand_bilingual, use_title=use_bm25_title)
             capture_stage(trace, "sparse", sparse, started=stage_started)
         dense = []
         if mode != "bm25":
@@ -152,41 +159,6 @@ class Retriever:
             trace["notes"] = list(self.notes)
             trace["timings_ms"]["total"] = round((time.perf_counter() - started) * 1000, 3)
         return hits[:k]
-
-    def retrieve_notes(self, query: str, scope: dict) -> list[Hit]:
-        """笔记召回：整条笔记当一个块，用与 sparse 路相同的 BM25 打分。
-
-        - 开关关闭 / 没有笔记 / 空查询 → 空列表，对原有检索零影响；
-        - scope 限定了论文范围时，只召回挂在这些论文下的笔记，独立笔记不掺和
-          （用户明确说「只看这两篇」，不该把无关笔记塞进上下文）；
-        - 笔记没有 embedding，所以任何检索模式下都只按关键词命中，用 RRF 与主路合并。
-        """
-        if not (self.cfg.get("notes", {}) or {}).get("in_retrieval", True):
-            return []
-        if not query.strip():
-            return []
-        ledger = paths.data_dir(self.cfg) / "library.db"
-        if not ledger.is_file():
-            return []
-        store = NoteStore(ledger)
-        try:
-            allowed = scope.get("paper_ids")
-            if allowed:
-                keep = set(allowed)
-                notes = [n for n in store.list(paper_id=None) if n.paper_id in keep]
-            else:
-                notes = store.list(paper_id=None)
-        finally:
-            store.close()
-        if not notes:
-            return []
-        corpus = [
-            Hit(paper_id=f"note:{n.id}", title=n.title, section="我的笔记", page=0,
-                text=n.body or n.title, distance=0.0, chunk_id=f"note:{n.id}", mode="note")
-            for n in notes
-        ]
-        depth = max(1, int((self.cfg.get("retrieval", {}) or {}).get("candidate_k", 20)))
-        return bm25(query, corpus, depth)
 
     def check_sources(self, hits: list[Hit]) -> None:
         checked = {}
@@ -250,6 +222,31 @@ def sources_from_hits(hits: list[Hit]) -> list[dict]:
     return [grouped[k] for k in order]
 
 
+def _reader_context(question: str, hits: list[Hit], store, scope: dict, k: int) -> list[Hit]:
+    """Broad questions may score poorly against individual English paragraphs."""
+    if not callable(getattr(store, "all_hits", None)):
+        return hits
+    corpus = store.all_hits(**scope)
+    check_hits(corpus, scope)
+    sections = [r"abstract|摘要", r"introduction|引言|绪论", r"conclusion|discussion|结论|讨论"]
+    if re.search(r"方法|步骤|算法|架构|method|approach", question, re.I):
+        sections.insert(0, r"method|approach|framework|方法|框架")
+    if re.search(r"实验|结果|指标|评价|数据集|评估|result|experiment", question, re.I):
+        sections.insert(0, r"result|experiment|evaluation|实验|结果|评估")
+    if re.search(r"局限|不足|限制|证据|limitation", question, re.I):
+        sections.insert(0, r"limitation|discussion|局限|讨论")
+    papers = [h for h in corpus if h.mode != "note" and h.text.strip()]
+    # Reserve space for the query-specific hits, even if the reranker was unsure.
+    selected = {}
+    for pattern in sections:
+        match = next((h for h in papers if re.search(pattern, h.section, re.I)), None)
+        if match:
+            selected.setdefault(match.chunk_id or match.text, match)
+    for h in hits or papers:
+        selected.setdefault(h.chunk_id or h.text, h)
+    return list(selected.values())[:k]
+
+
 def _answer_question(
     question: str,
     *,
@@ -261,6 +258,7 @@ def _answer_question(
     chat_fn=chat,
     hits: list[Hit] | None = None,
     trace: dict | None = None,
+    reader: bool = False,
 ) -> tuple[str, list[Hit]]:
     """回答一个问题，返回 (答案文本, 使用的检索命中)。
 
@@ -328,6 +326,14 @@ def _answer_question(
             trace["retrieval_query"] = query
             hits = retriever.retrieve(query, k=k, **scope, trace=trace.setdefault("retrieval", {}))
     check_hits(hits, scope)
+    threshold = retriever.cfg.get("retrieval", {}).get("min_rerank_score", 0.1)
+    weak = bool(hits) and all(h.relevance_score is not None and h.relevance_score < threshold for h in hits)
+    if reader:
+        if len(scope.get("paper_ids", [])) != 1 or any(h.mode == "note" for h in hits):
+            raise RuntimeError("阅读页仅可使用当前论文的原文")
+        if weak or not hits:
+            hits = _reader_context(question, hits, retriever.store, scope, k)
+            trace["reader_context"] = "section_review"
     if callable(getattr(retriever, "check_sources", None)):
         retriever.check_sources(hits)
     if not hits:
@@ -340,8 +346,7 @@ def _answer_question(
             if not scoped:
                 return finish("所选论文尚无可检索的索引块，请先处理或索引这些论文。", [], "scope_unindexed")
         return finish("本次查询未召回相关片段；可调整关键词或检查资料范围，不能据此判断原文没有答案。", [], "no_hits")
-    threshold = retriever.cfg.get("retrieval", {}).get("min_rerank_score", 0.1)
-    if all(h.relevance_score is not None for h in hits) and max(h.relevance_score for h in hits) < threshold:
+    if weak and not reader:
         return finish("论文库中的内容未提及：检索到的证据相关性不足，无法可靠回答。", [], "low_evidence")
     messages: list[dict] = []
     for prev_q, prev_a in (history or [])[-MAX_HISTORY_TURNS:]:
@@ -358,7 +363,7 @@ def _answer_question(
         # 禁用思考按同参数重问一次（正常路径零额外开销）
         trace["phase"] = "empty_retry"
         answer, _usage = chat_fn(messages, max_tokens=2048, temperature=0.2, thinking=False)
-    elif "未提及" in answer and any((h.relevance_score or 0) >= 0.35 for h in hits):
+    elif ("未提及" in answer or answer.startswith("现有片段不足")) and any((h.relevance_score or 0) >= 0.35 for h in hits):
         # 高相关证据仍被模型拒答时，仅复核一次；绝不将拒答直接改写成肯定答案。
         review = messages + [{"role": "assistant", "content": answer}, {"role": "user", "content": (
             "请重新核对上方全部编号片段中的直接证据（包括英文正文与表格）。"
@@ -404,18 +409,18 @@ def _answer_question(
 
 
 def answer_question(question: str, *, retriever: Retriever, history=None, k=8,
-                    paper_id=None, paper_ids=None, chat_fn=chat, hits=None, trace=None):
+                    paper_id=None, paper_ids=None, chat_fn=chat, hits=None, trace=None, reader=False):
     """Account standalone QA too; nested Agent QA shares the parent task ledger."""
     if current_ledger() is not None:
         return _answer_question(question, retriever=retriever, history=history, k=k,
                                 paper_id=paper_id, paper_ids=paper_ids, chat_fn=chat_fn,
-                                hits=hits, trace=trace)
+                                hits=hits, trace=trace, reader=reader)
     ledger = CallLedger()
     with task_observation(ledger, getattr(retriever, 'cfg', None)):
         try:
             return _answer_question(question, retriever=retriever, history=history, k=k,
                                     paper_id=paper_id, paper_ids=paper_ids, chat_fn=chat_fn,
-                                    hits=hits, trace=trace)
+                                    hits=hits, trace=trace, reader=reader)
         finally:
             if trace is not None:
                 trace['telemetry'] = ledger.summary()

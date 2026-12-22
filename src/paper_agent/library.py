@@ -47,6 +47,16 @@ CREATE TABLE IF NOT EXISTS groups (
     name       TEXT PRIMARY KEY,
     created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS reading_state (
+    paper_id TEXT NOT NULL,
+    owner TEXT NOT NULL,
+    state TEXT NOT NULL,
+    PRIMARY KEY (paper_id, owner)
+);
+CREATE TRIGGER IF NOT EXISTS reading_state_cleanup AFTER DELETE ON papers
+BEGIN
+    DELETE FROM reading_state WHERE paper_id = OLD.source_id;
+END;
 CREATE TABLE IF NOT EXISTS pending_deletions (
     source_id TEXT PRIMARY KEY,
     error TEXT NOT NULL DEFAULT '',

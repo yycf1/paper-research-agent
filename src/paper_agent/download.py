@@ -24,11 +24,16 @@ _RETRY_DELAY = 3
 
 # 失败分桶（冷却与「需手动补充」判定见 services/download_policy.py）：
 # - 永久：来源拒绝/要求授权/无任何候选——重试大概率无意义，直接进入长冷却；
-# - 瞬时：网络与限流类——按指数退避自动重试；
+# - 瞬时：网络与限流类——按指数退避自动重试；Cloudflare 人机验证
+#   （403 + Cf-Mitigated: challenge）也归这里——实测同一批、同一形态的地址
+#   有成有败，是间歇性拦截而不是永久拒绝；
 # - 其余（non_pdf/invalid_pdf/not_found 等）归内容问题：计入失败次数，
 #   但允许下一轮经候选刷新（同 Work ID / DOI 开放副本）后再试。
 PERMANENT_CODES = {"no_link", "access_denied", "authorization"}
 TRANSIENT_CODES = {"network", "rate_limited", "source_error", "metadata_unavailable"}
+# 首选全文地址被这三类原因挡住时，整篇按它记账：兜底候选（DOI 落地页、
+# 出版社页面）返回 HTML 是常态，不能让它们的 non_pdf 盖住来源的真实态度。
+PRIMARY_SOURCE_CODES = {"authorization", "access_denied", "rate_limited"}
 
 
 class DownloadError(Exception):
@@ -104,6 +109,9 @@ def download_pdf(paper: Paper, papers_dir: Path, *, proxy: str = "") -> Path:
     403/404 不对同一地址重试。连接错误、429/5xx 至多重试一次；429 的
     Retry-After 超过 3 秒时直接换候选。旧 OpenAlex 候选用尽后查询一次
     同 Work 的开放副本，不解验证码或绕过访问限制。
+
+    整篇的失败原因缺省取最后一个候选的原因；但首选全文地址被拒绝或限流时
+    以它为准（PRIMARY_SOURCE_CODES），不被兜底落地页的 non_pdf 盖住。
     """
     root = papers_dir.resolve()
     dest_dir = (root / safe_dirname(paper.source_id)).resolve()
@@ -124,6 +132,9 @@ def download_pdf(paper: Paper, papers_dir: Path, *, proxy: str = "") -> Path:
     if paper.doi and re.fullmatch(r"10\.\d{4,9}/\S+", paper.doi):
         queue.append("https://doi.org/" + quote(paper.doi, safe="/"))
     queue = list(dict.fromkeys(queue))
+    # 首选全文地址自己的失败原因，函数末尾参与整篇定因
+    primary_url: str | None = paper.pdf_urls[0] if paper.pdf_urls else None
+    primary_reason = ""
     refreshed = False
     requests_used = 0
     while requests_used < _MAX_REQUESTS:
@@ -146,6 +157,7 @@ def download_pdf(paper: Paper, papers_dir: Path, *, proxy: str = "") -> Path:
             errors.append("忽略非 HTTP 全文地址")
             reasons.append("invalid_url")
             continue
+        reasons_before = len(reasons)
         for attempt in range(2):
             if requests_used >= _MAX_REQUESTS:
                 break
@@ -154,7 +166,11 @@ def download_pdf(paper: Paper, papers_dir: Path, *, proxy: str = "") -> Path:
             try:
                 with requests.get(url, stream=True, timeout=(10, 30), proxies=proxies,
                                   headers={"User-Agent": _UA}) as resp:
-                    if resp.status_code != 200:
+                    if resp.status_code == 403 and str(resp.headers.get("Cf-Mitigated", "")).lower() == "challenge":
+                        # 人机验证是间歇性的访问控制：不尝试通过验证，按限流退避、稍后再试
+                        errors.append(f"{_display_url(url)} -> 访问验证拦截（HTTP 403，来源对自动请求启用人机验证；稍后重试或手动导入）")
+                        reasons.append("rate_limited")
+                    elif resp.status_code != 200:
                         hint = "（来源拒绝访问，可尝试其他开放副本或手动导入）" if resp.status_code in {401, 403} else ""
                         errors.append(f"{_display_url(url)} -> HTTP {resp.status_code}{hint}")
                         reasons.append({401: "authorization", 403: "access_denied", 404: "not_found", 429: "rate_limited"}.get(resp.status_code, "source_error"))
@@ -201,11 +217,15 @@ def download_pdf(paper: Paper, papers_dir: Path, *, proxy: str = "") -> Path:
             if not retry or requests_used >= _MAX_REQUESTS:
                 break
             time.sleep(_RETRY_DELAY)
+        if url == primary_url and len(reasons) > reasons_before:
+            primary_reason = reasons[-1]
     if requests_used >= _MAX_REQUESTS:
         errors.append("已达单篇 12 次请求上限")
     code = reasons[-1] if reasons else "no_link"
     # An unavailable metadata refresh must not hide the actual download rejection.
     if code == "metadata_unavailable" and len(reasons) > 1:
         code = reasons[-2]
+    if primary_reason in PRIMARY_SOURCE_CODES:
+        code = primary_reason
     raise DownloadError("; ".join(errors) or "无候选全文链接；当前只有文献信息，可给此记录上传 PDF/DOCX",
                         code=code, attempts=errors)
