@@ -2,7 +2,7 @@
 
 判定输入只有账本里的失败账（error_code / download_attempts / last_download_at，
 见 Library.record_download_attempt），不依赖任务历史——CLI、Web 批量下载与
-LangGraph 流水线在任何入口触发都能得到一致结论：
+后台任务在任何入口触发都能得到一致结论：
 
 - 瞬时失败（network / rate_limited / 5xx）：15 分钟起指数退避，封顶 7 天；
 - 永久失败（来源拒绝 / 无候选）：7 天内不自动重试，避免反复烧请求；

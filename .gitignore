@@ -20,7 +20,6 @@ samples/
 server*.log
 
 # 本地工作文件与工具缓存
-/resume/
 /tmp/
 /compile.pdf
 /.zcodeignore
@@ -32,6 +31,3 @@ server*.log
 /.zcode/
 /.deploy-target
 /.backup-*/
-
-# 本地个人复盘笔记（不提交至公开仓库）
-docs/interview-troubleshooting.md

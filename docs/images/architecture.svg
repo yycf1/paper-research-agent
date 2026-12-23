@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 680" width="1200" height="680" role="img" aria-labelledby="arch-title arch-desc">
   <title id="arch-title">PaperDesk 系统架构图</title>
-  <desc id="arch-desc">PaperDesk 本地优先个人科研文献管理与可溯源流式 Agent 工作台分层架构图。</desc>
+  <desc id="arch-desc">PaperDesk 本地科研文献管理与可溯源流式 Agent 工作台分层架构图。</desc>
 
   <defs>
     <style>
@@ -39,7 +39,7 @@
   <!-- ==================== LEFT ZONE: LOCAL WORKSPACE ==================== -->
   <rect x="32" y="68" width="836" height="580" rx="14" fill="#F8FAFC" stroke="#E2E8F0" stroke-width="1.2"/>
   <text x="50" y="92" class="font zone-title">本地运行环境</text>
-  <text x="140" y="92" class="font zone-sub">单端口托管 /api 与静态前端 · 个人文献库与密钥严格隔离于本地 data/</text>
+  <text x="140" y="92" class="font zone-sub">单端口托管 /api 与静态前端 · 文献库数据与密钥隔离于本地 data/</text>
 
   <!-- Tier 1: Frontend Workbench (y=106..208) -->
   <g filter="url(#card-shadow)">
@@ -127,7 +127,7 @@
     <text x="352.5" y="465" text-anchor="middle" class="font card-sub">向量 + 双语 BM25 + RRF</text>
 
     <rect x="456" y="422" width="183" height="58" rx="8" fill="#F0FDFA" stroke="#CCFBF1" stroke-width="1"/>
-    <text x="547.5" y="446" text-anchor="middle" class="font card-title">版面感知解析</text>
+    <text x="547.5" y="446" text-anchor="middle" class="font card-title">PDF 文档解析</text>
     <text x="547.5" y="465" text-anchor="middle" class="font card-sub">PyMuPDF 双栏 · 表格块</text>
 
     <rect x="651" y="422" width="183" height="58" rx="8" fill="#F0FDFA" stroke="#CCFBF1" stroke-width="1"/>

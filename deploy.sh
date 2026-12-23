@@ -123,12 +123,13 @@ if [ "$SYNC_DATA" = "1" ]; then
   ssh "$HOST" "REMOTE_DIR='$REMOTE' bash -s" <<'REMOTE_SCRIPT'
 cd "$REMOTE_DIR"
 .venv/bin/python - <<'PY'
-import re, sqlite3
+import os, re, sqlite3
 c = sqlite3.connect("data/library.db")
+remote_dir = os.environ.get("REMOTE_DIR", "/home/ubuntu/paper-agent")
 rows = c.execute("select source_id, pdf_path from papers where pdf_path is not null").fetchall()
 fixed = 0
 for sid, p in rows:
-    q = re.sub(r"^[A-Za-z]:[\\/][^\\/]+", "/home/ubuntu/paper-agent", p).replace("\\", "/")
+    q = re.sub(r"^[A-Za-z]:[\\/][^\\/]+", remote_dir, p).replace("\\", "/")
     if q != p:
         c.execute("update papers set pdf_path=? where source_id=?", (q, sid))
         fixed += 1

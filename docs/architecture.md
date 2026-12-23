@@ -1,6 +1,6 @@
 # PaperDesk 系统架构与核心协议设计
 
-PaperDesk 是面向个人科研场景的本地优先文献阅读与智能体工作台，采用 **FastAPI + SQLite + ChromaDB + React 19 + TypeScript 6 + Tiptap v3 + PDF.js** 前后端一体化架构。本文档从模块职责、Agent 工具循环、混合检索链路、版面解析溯源、多源检索与下载状态机、数据安全隔离六个维度说明系统设计。
+PaperDesk 是面向科研场景的本地文献阅读与智能体工作台，采用 **FastAPI + SQLite + ChromaDB + React 19 + TypeScript 6 + Tiptap v3 + PDF.js** 前后端一体化架构。本文档从模块职责、Agent 工具循环、混合检索链路、PDF 解析溯源、多源检索与下载状态机、数据安全隔离六个维度说明系统设计。
 
 ---
 
@@ -15,7 +15,7 @@ PaperDesk 是面向个人科研场景的本地优先文献阅读与智能体工�
 | 流式 Agent | `src/paper_agent/agent/stream_agent.py` | 原生 Function-Calling ReAct 循环（最多 8 步），统一管理 10 个工具与 SSE 事件流 |
 | LLM 适配层 | `src/paper_agent/llm.py`、`anthropic_messages.py` | 统一封装 OpenAI / Anthropic 协议、多网关思考参数自适应、指数退避重试与结构化错误分类 |
 | 混合检索层 | `src/paper_agent/rag/` | BGE-M3 向量召回 + 中英双语学术术语扩展 BM25 + RRF 融合 + BGE-Reranker 精排 + 自动降级 |
-| 版面解析层 | `src/paper_agent/parsing/`、`services/fast_ingest.py` | PyMuPDF 双栏重排、完整表格原子分块、`layout.json` 书签目录与 PDF 归一化 `bbox` 反查 |
+| 文档解析层 | `src/paper_agent/parsing/`、`services/fast_ingest.py` | PyMuPDF 双栏重排、完整表格切分、`layout.json` 书签目录与 PDF 归一化 `bbox` 反查 |
 | 检索与获取层 | `src/paper_agent/sources/`、`services/discovery_agent.py`、`services/download_policy.py` | 8 源并发文献检索、跨源去重与 `hot_score` 排序、PDF 获取中心冷却退避与手动补充判定 |
 | 笔记与对比层 | `src/paper_agent/services/comparison_v4.py`、`services/draft_export.py` | 跨篇结构化对比（含实验可比性提示）、`:::quote` 占位符无损保护的 AI 写作与 `.md` 导出 |
 | 数据持久层 | `library.py`、`projects.py`、`chatstore.py` | 统一存储于 `data/library.db`（文献账本、课题、批注、笔记、会话与卡片）与 `data/db/`（ChromaDB） |
@@ -43,7 +43,7 @@ sequenceDiagram
         A-->>U: thinking / step_start
         A->>T: Function Call
         T-->>A: 证据 / 卡片 / 笔记快照
-        A-->>U: step_done + 结构化卡片
+        A-->>U: step_end + 结构化卡片
     end
     A-->>U: token 流式输出 → done
     Note over R,DB: finally 块保障：正常结束或中途断流均落盘
@@ -73,7 +73,7 @@ sequenceDiagram
 | --- | --- |
 | `session` | 首帧返回 `session_id`，确保后台流与会话列表立即可追踪 |
 | `thinking` | 增量推送推理模型的思考片段，前端渲染为可折叠思考链 |
-| `step_start` / `step_done` | 推送可读步骤名、结果摘要与耗时（ms），实时驱动工具步骤时间轴 |
+| `step_start` / `step_end` | 推送可读步骤名、结果摘要与耗时（ms），实时驱动工具步骤时间轴（路由层同时兼容 `step_done`） |
 | `citations` | 下发 `[N]` 编号对应的论文 `source_id`、页码、章节、片段或笔记 ID，支持点击回跳 |
 | `comparison` / `discovery` | 下发结构化跨篇对比卡片与多源论文发现卡片，支持一键写入笔记或勾选入库 |
 | `note_action` | 下发笔记创建/修改摘要与改前快照（`previous_title` / `previous_content`），同时触发全应用跨视图版本戳同步 |
@@ -104,7 +104,7 @@ flowchart LR
 
 ---
 
-## 4. 版面感知 PDF 解析与归一化 `bbox` 溯源
+## 4. PDF 文档解析与归一化 `bbox` 溯源
 
 1. **双栏重排与表格原子化（`parsing/pdf.py`、`rag/splitter.py`）**
    - 摒弃 `get_text("text", sort=True)` 造成的双栏正文交错，改用块级 `get_text("dict")` 按中间留白检测栏分割线实现栏优先阅读序重排，并处理跨行连字符断词。

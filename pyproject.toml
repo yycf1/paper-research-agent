@@ -1,7 +1,7 @@
 [project]
 name = "paper-agent"
 version = "0.1.0"
-description = "PaperDesk 个人文献库智能体：多源检索、PDF 精读批注、研究笔记与可溯源流式 Agent 问答"
+description = "PaperDesk 科研文献智能体：多源检索、PDF 精读批注、研究笔记与可溯源流式 Agent 问答"
 requires-python = ">=3.11"
 dependencies = [
     "typer>=0.12",

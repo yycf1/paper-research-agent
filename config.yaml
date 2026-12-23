@@ -59,19 +59,19 @@ ocr:
   min_chars: 100       # 文本层字符数低于此值、且整页位图覆盖率 ≥50%，才判为扫描页
   timeout: 600         # 单页识别超时（秒）
 
-# Agent 护栏：作用域与工具上限强制执行；token 预算在下一轮决策前检查
+# Agent 运行参数：默认对话循环上限与配置预留
 agent:
-  max_steps: 8            # 工具调用步数熔断（触顶后强制无工具总结）
-  token_budget: 120000    # 已报告对话用量软预算；工具内部与最后总结可超出，不是费用硬上限
-  context_keep_steps: 4   # 上下文滑动窗口：最近 N 步工具结果原样保留，更早的压成摘要桩；0 = 关闭压缩
-  add_cap: 20             # add_papers 单次入库上限（超出直接拒绝，要求分批）
-  confirm_threshold: 5    # 单次入库达到该数量需人工确认（HITL 钩子）
+  max_steps: 8            # 工具调用步数上限（触顶后强制无工具总结）
+  token_budget: 120000    # 对话用量软预算
+  context_keep_steps: 4   # 上下文滑动窗口保留步数（0 = 关闭压缩）
+  add_cap: 20             # 单次批量入库上限
+  confirm_threshold: 5    # 批量入库确认阈值
 
-# 个人文献库核心检索：向量 + BM25 → RRF → BGE 重排序。
+# 混合检索：向量 + 倒排缓存双语 BM25 → RRF → BGE 重排序
 retrieval:
   hybrid: true
   candidate_k: 20
-  min_rerank_score: 0.1  # 仅在重排序成功时使用；低于阈值明确拒答
+  min_rerank_score: 0.1  # 重排序分数参考下限
 
 reranker:
   enabled: true
@@ -79,7 +79,7 @@ reranker:
   model: BAAI/bge-reranker-v2-m3
   api_key_env: LLM_API_KEY
 
-# 费用估算价格表（人民币 / 百万 tokens）。用于「一键处理」前的预估与 CallLedger 记账。
+# 费用估算参考表（人民币 / 百万 tokens），用于用量统计与成本估算。
 # 价格随厂商调整，这里只是参考值，请按实际账单改；改完立即对预估生效。
 # 没配的模型回落到 src/paper_agent/pricing.py 里的内置参考价；都查不到时显示「未配置价格」。
 pricing:
